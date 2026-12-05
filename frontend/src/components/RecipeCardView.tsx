@@ -5,7 +5,7 @@
 // Используется в свайп-ленте (variant="deck" — без собственной рамки, её даёт .swipe-card)
 // и в каталоге /recipes (variant="grid" — самодостаточная карточка сетки);
 // в плане карточки наследуют фото и масштаб порций (scale, PLAN5.md §В.3).
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { recipeEmoji } from '../lib/recipeEmoji'
 import { MEAL_TYPE_LABELS } from '../lib/planData'
 import { EQUIPMENT_LABELS, equipmentEmojis } from '../lib/equipment'
@@ -35,6 +35,10 @@ interface RecipeCardViewProps {
   scale?: { perRecipeServings: number; totalServings: number }
   /** человек в плане — только для подписи порций при scale (default 1) */
   people?: number
+  /** бейдж «Мой» в каталоге — рецепт текущего пользователя (PLAN6.md §3.1) */
+  mine?: boolean
+  /** дополнительные действия карточки в каталоге (Изменить/Удалить своих рецептов) */
+  actions?: ReactNode
 }
 
 export default function RecipeCardView({
@@ -46,6 +50,8 @@ export default function RecipeCardView({
   variant = 'grid',
   scale,
   people = 1,
+  mine = false,
+  actions,
 }: RecipeCardViewProps) {
   const servings = recipe.servings || 1
   const shownRating = rating ?? null
@@ -86,7 +92,10 @@ export default function RecipeCardView({
           recipeEmoji(recipe)
         )}
       </div>
-      <div className="recipe-card-title">{recipe.title}</div>
+      <div className="recipe-card-title">
+        {recipe.title}
+        {mine && <span className="badge badge-active" style={{ marginLeft: 8 }}>Мой</span>}
+      </div>
       <div className="recipe-card-meta">
         {recipe.meal_types.map((mt) => (
           <span key={mt} className="badge">{MEAL_TYPE_LABELS[mt]}</span>
@@ -142,6 +151,9 @@ export default function RecipeCardView({
             ✗
           </button>
         </div>
+      )}
+      {actions && (
+        <div className="recipe-card-actions">{actions}</div>
       )}
     </>
   )

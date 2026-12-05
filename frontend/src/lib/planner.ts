@@ -28,6 +28,9 @@ export interface Recipe {
   /** Фото блюда (миграция 007): относительный путь '/recipes/<slug>.jpg'; null = нет фото
    *  (эмодзи-фолбэк). Фронт префиксует import.meta.env.BASE_URL (GitHub Pages в подпапке). */
   image_url?: string | null
+  /** Автор (свои рецепты, PLAN6.md §3): is_public=false и author_id = uid владельца;
+   *  у общих рецептов author_id null. */
+  author_id?: string | null
 }
 
 export interface PlanItem {
@@ -72,9 +75,16 @@ export interface PlanRequest {
    *  ≤3 предыдущих дней). Если для слота все кандидаты на капе, кап для этого слота
    *  смягчается, а в warning добавляется «Повторы превышены…» — план обязан собраться. */
   maxRepeats?: number
+  /** Скорость готовки (PLAN6.md §Г); undefined ≡ 'any' — фильтр не применяется.
+   *  minutes null → не fast, не slow, но normal-да. */
+  speedMode?: SpeedMode
 }
 
 export type RecipeRating = 'like' | 'dislike'
+
+/** Скорость готовки рациона (PLAN6.md §Г): fast ≤ 15 мин, normal ≤ 45 мин
+ *  (рецепты без minutes считаются обычными), slow > 45 мин, any — без фильтра. */
+export type SpeedMode = 'fast' | 'normal' | 'any' | 'slow'
 
 export interface PlanResult {
   items: PlanItem[]
@@ -127,7 +137,7 @@ export function recipeCost(
 
 /** Кандидаты слота: нужный meal_type, без исключённых ингредиентов, без дизлайков,
  *  инвентарь рецепта ⊆ инвентарь пользователя (если фильтр включён — req.equipment
- *  задан и непуст; иначе не проверяется).
+ *  задан и непуст; иначе не проверяется), скорость готовки (req.speedMode — PLAN6.md §Г).
  *  Доступность в магазине проверяется только когда передана карта доступности
  *  (режим с магазином); без неё кандидат — каждый подходящий рецепт. */
 export function filterCandidates(
@@ -138,10 +148,18 @@ export function filterCandidates(
   const equipmentFilter = req.equipment !== undefined && req.equipment.length > 0
     ? new Set(req.equipment)
     : null
+  const speed = req.speedMode ?? 'any'
   return req.recipes.filter((r) => {
     if (!r.meal_types.includes(mealType)) return false
     if (req.recipeRatings?.[r.id] === 'dislike') return false
     if (equipmentFilter && !(r.equipment ?? []).every((e) => equipmentFilter.has(e))) return false
+    // speed-фильтр последним: «minutes null → не fast, не slow, но normal-да»
+    if (speed !== 'any') {
+      const m = r.minutes
+      if (speed === 'fast' && !(m != null && m <= 15)) return false
+      if (speed === 'normal' && !(m == null || m <= 45)) return false
+      if (speed === 'slow' && !(m != null && m > 45)) return false
+    }
     const ings = req.recipeIngredients[r.id]
     if (!ings) return false
     for (const ingId of Object.keys(ings)) {
@@ -381,9 +399,14 @@ export function generatePlan(req: PlanRequest): PlanResult {
         req.ingredientAvailable !== undefined
           ? 'Проверьте исключения в профиле или выберите другой магазин.'
           : 'Проверьте исключения в профиле.'
+      // пусто из-за speedMode (PLAN6.md §Г): до speed-фильтра кандидаты были,
+      // после — 0 → честная подсказка вместо «просто нет рецептов»
+      const poolBeforeSpeed = filterCandidates(slots[i], { ...req, speedMode: 'any' })
+      const speedWhy =
+        poolBeforeSpeed.length > 0 ? ' Скорость: попробуйте режим «Смешанный».' : ''
       return {
         items: [],
-        warning: `Нет доступных рецептов для приёма «${slots[i]}». ${hint}${why}${equipWhy}`,
+        warning: `Нет доступных рецептов для приёма «${slots[i]}». ${hint}${why}${equipWhy}${speedWhy}`,
       }
     }
   }

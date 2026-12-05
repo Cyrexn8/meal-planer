@@ -1,0 +1,46 @@
+# Ежедневный cron-скрейпинг цен (PLAN6.md §6.2, PLAN.md §9): 03:00 UTC = 06:00 МСК.
+# Падение одного провайдера = ::warning:: и НЕ роняет второй; оба пишут в Supabase.
+# Секреты: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (Settings → Secrets → Actions).
+name: scrape
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: scrape
+  cancel-in-progress: false
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r scrapers/requirements.txt
+      - name: Лента
+        id: lenta
+        continue-on-error: true
+        run: python scrapers/run_scraper.py --provider lenta
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      - name: ВкусВилл
+        id: vkusvill
+        continue-on-error: true
+        run: python scrapers/run_scraper.py --provider vkusvill
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      - name: Итог (падение провайдера = warning)
+        if: ${{ always() }}
+        run: |
+          if [ "${{ steps.lenta.outcome }}" != "success" ]; then
+            echo "::warning::Скрейпинг Ленты упал — ВкусВилл не роняли, цены Ленты сегодня не обновлены"
+          fi
+          if [ "${{ steps.vkusvill.outcome }}" != "success" ]; then
+            echo "::warning::Скрейпинг ВкусВилла упал — Лента не роняли, цены ВкусВилла сегодня не обновлены"
+          fi

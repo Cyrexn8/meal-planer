@@ -5,6 +5,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.bmr = bmr;
 exports.computeTargets = computeTargets;
 exports.scaleTargetsForSlots = scaleTargetsForSlots;
+exports.computeRecipeKbju = computeRecipeKbju;
 /** BMR по Миффлину-Сан Жеор (ккал/сутки). */
 function bmr(p) {
     const base = 10 * p.weight_kg + 6.25 * p.height_cm - 5 * p.age + (p.sex === 'm' ? 5 : -161);
@@ -41,5 +42,30 @@ function scaleTargetsForSlots(t, slots) {
         protein: Math.round(t.protein * k),
         fat: Math.round(t.fat * k),
         carbs: Math.round(t.carbs * k),
+    };
+}
+/** КБЖУ рецепта на порцию по граммовке и per100-составу (PLAN6.md §3.3):
+ *  Σ (per100 × amount_g / 100) / servings, округление до 1 знака.
+ *  Ингредиенты без per100-строки не считаются (в справочнике состава нет).
+ *  Используется RecipeEditor — КБЖУ своих рецептов считается на клиенте. */
+function computeRecipeKbju(amounts, per100ById, servings) {
+    const total = { kcal: 0, protein: 0, fat: 0, carbs: 0 };
+    for (const [ingId, g] of Object.entries(amounts)) {
+        const p = per100ById[ingId];
+        if (!p)
+            continue;
+        const k = g / 100;
+        total.kcal += p.kcal * k;
+        total.protein += p.protein * k;
+        total.fat += p.fat * k;
+        total.carbs += p.carbs * k;
+    }
+    const perPerson = Math.max(1, servings);
+    const round1 = (x) => Math.round(x * 10) / 10;
+    return {
+        kcal: round1(total.kcal / perPerson),
+        protein: round1(total.protein / perPerson),
+        fat: round1(total.fat / perPerson),
+        carbs: round1(total.carbs / perPerson),
     };
 }

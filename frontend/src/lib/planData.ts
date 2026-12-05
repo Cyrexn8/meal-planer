@@ -11,6 +11,7 @@ import {
   type PlanShoppingProduct,
   type Recipe,
   type RecipeRating,
+  type SpeedMode,
 } from './planner'
 import { dietExcludedIngredientIds, type DietType } from './diet'
 import type { Targets } from './nutrition'
@@ -48,21 +49,29 @@ export interface RecipeBundle {
 
 // select рецептов с фото и без (PLAN5.md §Б.1): до применения миграции 007 колонки
 // image_url в БД нет — селект с ней падает целиком, поэтому при ошибке повторяем
-// без фото (эмодзи-фолбэк), а не сносим генерацию/ленту/каталог
-const RECIPES_SELECT = 'id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment'
+// без фото (эмодзи-фолбэк), а не сносим генерацию/ленту/каталог.
+// author_id есть с 001 — нужен каталогу для бейджа «Мой» и фильтра «Мои».
+const RECIPES_SELECT = 'id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment,author_id'
 const RECIPES_SELECT_PHOTO = `${RECIPES_SELECT},image_url`
 
-export async function fetchRecipes(): Promise<RecipeBundle> {
+/** Область видимости рецептов: публичные + свои (PLAN6.md §3.2).
+ *  RLS «read recipes» (001) разрешает то же самое — фильтр тут для честного
+ *  ограничения объёма выборки, не для безопасности. */
+function ownOrPublic(userId?: string): string {
+  return userId ? `is_public.eq.true,author_id.eq.${userId}` : 'is_public.eq.true'
+}
+
+export async function fetchRecipes(userId?: string): Promise<RecipeBundle> {
   let { data: recipes, error } = await supabase
     .from('recipes')
     .select(RECIPES_SELECT_PHOTO)
-    .eq('is_public', true)
+    .or(ownOrPublic(userId))
   if (error) {
     // миграция 007 не применена (колонки image_url нет) — повторяем без фото
     const retry = await supabase
       .from('recipes')
       .select(RECIPES_SELECT)
-      .eq('is_public', true)
+      .or(ownOrPublic(userId))
     recipes = retry.data as typeof recipes
     error = retry.error
   }
@@ -283,6 +292,12 @@ export interface GenerateOptions {
   /** Жёсткий кап повторов одного блюда во всём плане (undefined = без ограничения);
    *  пишется в plans.max_repeats при сохранении (миграция 008) */
   maxRepeats?: number
+  /** Скорость готовки рациона (PLAN6.md §Г, миграция 009): фильтр планировщика
+   *  по minutes; undefined ≡ 'any'. Пишется в plans.speed_mode при сохранении. */
+  speedMode?: SpeedMode
+  /** uid пользователя — чтобы генерация видела СВОИ рецепты вместе с публичными
+   *  (PLAN6.md §3.2); undefined = только публичные (планировщик-тест и легаси). */
+  userId?: string
   targets: Targets
   budgetPerDay?: number
   excludedIngredientIds: string[]
@@ -343,11 +358,28 @@ export async function fetchAllIngredients(): Promise<IngredientRow[]> {
   return (data ?? []) as IngredientRow[]
 }
 
+export interface IngredientWithNutrition extends IngredientRow {
+  kcal: number
+  protein: number
+  fat: number
+  carbs: number
+}
+
+/** Все ингредиенты с per100-составом (колонки из 001) — карта для RecipeEditor:
+ *  живой расчёт КБЖУ своих рецептов на клиенте (computeRecipeKbju, PLAN6.md §3.3). */
+export async function fetchIngredientsWithNutrition(): Promise<IngredientWithNutrition[]> {
+  const { data, error } = await supabase
+    .from('ingredients')
+    .select('id,slug,name,category,kcal,protein,fat,carbs')
+  if (error) throw error
+  return (data ?? []) as IngredientWithNutrition[]
+}
+
 /** Генерация плана локально (без записи в БД) — для предпросмотра и сохранения.
  *  Оценки рецептов подтягиваются здесь всегда: страницам не нужно об этом думать. */
 export async function generatePlanLocal(opts: GenerateOptions): Promise<GeneratedPlan> {
   const [recipesBundle, storeData] = await Promise.all([
-    fetchRecipes(),
+    fetchRecipes(opts.userId),
     opts.storeSlug === null ? Promise.resolve(null) : fetchStoreData(opts.storeSlug),
   ])
   const ingredientNames =
@@ -379,6 +411,8 @@ export async function generatePlanLocal(opts: GenerateOptions): Promise<Generate
     equipment: opts.equipment,
     // жёсткий кап повторов (undefined = без ограничения, работает мягкий штраф)
     maxRepeats: opts.maxRepeats,
+    // скорость готовки (undefined ≡ 'any' — фильтра нет)
+    speedMode: opts.speedMode,
     targets: opts.targets,
     // бюджет имеет смысл только с ценами; без магазина планировщик его игнорирует
     budgetPerDay: storeData === null ? undefined : opts.budgetPerDay,
@@ -418,6 +452,12 @@ export async function savePlan(userId: string, opts: GenerateOptions, plan: Gene
       // кап повторов: пишем только когда задан — до применения миграции 008 планы
       // с настройкой «Без ограничений» (default) сохраняются без этой колонки
       ...(opts.maxRepeats !== undefined ? { max_repeats: opts.maxRepeats } : {}),
+      // скорость готовки: пишем только когда задан не-дефолт ('any' ≡ null —
+      // легаси-планы и «Смешанный» читаются одинаково; до миграции 009 дефолт
+      // сохраняется без колонки — тот же паттерн, что у max_repeats)
+      ...(opts.speedMode !== undefined && opts.speedMode !== 'any'
+        ? { speed_mode: opts.speedMode }
+        : {}),
     })
     .select('id')
     .single()
@@ -453,4 +493,113 @@ export const MEAL_TYPE_LABELS: Record<MealType, string> = {
   lunch: 'Обед',
   dinner: 'Ужин',
   snack: 'Перекус',
+}
+
+/** Подписи режимов «Скорость готовки» (PLAN6.md §Г) — бейдж в шапке PlanView. */
+export const SPEED_MODE_LABELS: Record<Exclude<SpeedMode, 'any'>, string> = {
+  fast: 'Быстрый',
+  normal: 'Обычный',
+  slow: 'Ресторанный',
+}
+
+/** In-place «Перегенерировать» (PLAN6.md §2.3, §5): пересобрать план НА МЕСТЕ —
+ *  новый случайный сид, те же параметры (дни/слоты/люди/магазин/цели из плана —
+ *  уже масштабированные/инвентарь/повторы/скорость). Позиции пишутся upsert'ом
+ *  по констрейнту 006 (plan_id, day, slot) — days/slots те же, лишних строк нет;
+ *  список покупок пересчитывается существующим rebuildShoppingList (checked
+ *  сохраняется по ingredient_id). При warning/пустом результате план НЕ трогается:
+ *  сообщение прокидывается исключением (UI покажет). Возвращает новые items. */
+export async function regeneratePlan(planId: string, userId: string): Promise<PlanItem[]> {
+  // 1. план (с фолбэком до новых колонок 008/009 — легаси-режим)
+  let planRow: Record<string, unknown> | null = null
+  let readErr: { message: string } | null = null
+  {
+    const { data, error } = await supabase
+      .from('plans')
+      .select('id,days,meals_per_day,people,plan_slots,store_id,targets,max_repeats,speed_mode')
+      .eq('id', planId)
+      .maybeSingle()
+    if (!error) planRow = data
+    else {
+      const { data, error: e2 } = await supabase
+        .from('plans')
+        .select('id,days,meals_per_day,people,plan_slots,store_id,targets,max_repeats')
+        .eq('id', planId)
+        .maybeSingle()
+      if (!e2) planRow = data
+      else {
+        const { data, error: e3 } = await supabase
+          .from('plans')
+          .select('id,days,meals_per_day,people,plan_slots,store_id,targets')
+          .eq('id', planId)
+          .maybeSingle()
+        if (!e3) planRow = data
+        else readErr = e3
+      }
+    }
+  }
+  if (readErr || !planRow) throw new Error(readErr?.message ?? 'План не найден')
+
+  const days = planRow.days as number
+  const mealsPerDay = (planRow.meals_per_day as 3 | 4 | 5) ?? 3
+  const planSlots = (planRow.plan_slots as MealType[] | null) ?? null
+  const people = (planRow.people as number) ?? 1
+  const targets = planRow.targets as Targets & { budget?: number | null }
+  const maxRepeats = (planRow.max_repeats as number | null) ?? undefined
+  const speedMode = (planRow.speed_mode as SpeedMode | null) ?? undefined
+  const storeId = planRow.store_id as string | null
+
+  // 2. магазин (null = режим «без магазина») и профиль — те же входы, что у PlanNew
+  let storeSlug: StoreSlug | null = null
+  if (storeId) {
+    const { data: store } = await supabase.from('stores').select('slug').eq('id', storeId).maybeSingle()
+    storeSlug = ((store?.slug as StoreSlug) ?? 'lenta')
+  }
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('diet_type,excluded_ingredient_ids,equipment')
+    .eq('user_id', userId)
+    .maybeSingle()
+
+  // 3. генерация с НОВЫМ случайным сидом (цели в plans.targets уже масштабированы
+  //    под слоты — regeneratePlan их не трогает, как и PlanNew при генерации)
+  const plan = await generatePlanLocal({
+    storeSlug,
+    userId,
+    days,
+    mealsPerDay,
+    slots: planSlots ?? slotsFor(mealsPerDay),
+    people,
+    dietType: ((profile?.diet_type as DietType | undefined) ?? 'omnivore'),
+    equipment: Array.isArray(profile?.equipment) ? (profile.equipment as string[]) : [],
+    maxRepeats: maxRepeats ?? undefined,
+    speedMode: speedMode ?? undefined,
+    targets,
+    budgetPerDay: (targets.budget ?? undefined) as number | undefined,
+    excludedIngredientIds: ((profile?.excluded_ingredient_ids as string[] | undefined) ?? []),
+    seed: Math.floor(Math.random() * 2 ** 31),
+  })
+  if (plan.items.length === 0 || plan.warning) {
+    // план не трогаем — честное сообщение наверх (PLAN6.md §2.3.6)
+    throw new Error(plan.warning ?? 'Не удалось пересобрать план')
+  }
+
+  // 4. пересохранение позиций: upsert по констрейнту 006 (plan_id, day, slot)
+  const { error: upsertErr } = await supabase
+    .from('plan_items')
+    .upsert(
+      plan.items.map((it) => ({
+        plan_id: planId,
+        day: it.day,
+        slot: it.slot,
+        recipe_id: it.recipe.id,
+        servings: it.servings,
+      })),
+      { onConflict: 'plan_id,day,slot' },
+    )
+  if (upsertErr) throw upsertErr
+
+  // 5. список покупок: существующая функция, checked сохраняется (фикс пользователя)
+  await rebuildShoppingList(planId, plan.items, plan.recipes, storeSlug)
+  return plan.items
 }

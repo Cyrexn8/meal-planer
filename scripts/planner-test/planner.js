@@ -56,7 +56,7 @@ function recipeCost(recipeId, req, servings) {
 }
 /** Кандидаты слота: нужный meal_type, без исключённых ингредиентов, без дизлайков,
  *  инвентарь рецепта ⊆ инвентарь пользователя (если фильтр включён — req.equipment
- *  задан и непуст; иначе не проверяется).
+ *  задан и непуст; иначе не проверяется), скорость готовки (req.speedMode — PLAN6.md §Г).
  *  Доступность в магазине проверяется только когда передана карта доступности
  *  (режим с магазином); без неё кандидат — каждый подходящий рецепт. */
 function filterCandidates(mealType, req) {
@@ -64,6 +64,7 @@ function filterCandidates(mealType, req) {
     const equipmentFilter = req.equipment !== undefined && req.equipment.length > 0
         ? new Set(req.equipment)
         : null;
+    const speed = req.speedMode ?? 'any';
     return req.recipes.filter((r) => {
         if (!r.meal_types.includes(mealType))
             return false;
@@ -71,6 +72,16 @@ function filterCandidates(mealType, req) {
             return false;
         if (equipmentFilter && !(r.equipment ?? []).every((e) => equipmentFilter.has(e)))
             return false;
+        // speed-фильтр последним: «minutes null → не fast, не slow, но normal-да»
+        if (speed !== 'any') {
+            const m = r.minutes;
+            if (speed === 'fast' && !(m != null && m <= 15))
+                return false;
+            if (speed === 'normal' && !(m == null || m <= 45))
+                return false;
+            if (speed === 'slow' && !(m != null && m > 45))
+                return false;
+        }
         const ings = req.recipeIngredients[r.id];
         if (!ings)
             return false;
@@ -266,9 +277,13 @@ function generatePlan(req) {
             const hint = req.ingredientAvailable !== undefined
                 ? 'Проверьте исключения в профиле или выберите другой магазин.'
                 : 'Проверьте исключения в профиле.';
+            // пусто из-за speedMode (PLAN6.md §Г): до speed-фильтра кандидаты были,
+            // после — 0 → честная подсказка вместо «просто нет рецептов»
+            const poolBeforeSpeed = filterCandidates(slots[i], { ...req, speedMode: 'any' });
+            const speedWhy = poolBeforeSpeed.length > 0 ? ' Скорость: попробуйте режим «Смешанный».' : '';
             return {
                 items: [],
-                warning: `Нет доступных рецептов для приёма «${slots[i]}». ${hint}${why}${equipWhy}`,
+                warning: `Нет доступных рецептов для приёма «${slots[i]}». ${hint}${why}${equipWhy}${speedWhy}`,
             };
         }
     }

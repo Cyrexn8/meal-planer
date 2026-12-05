@@ -63,3 +63,40 @@ export function scaleTargetsForSlots(t: Targets, slots: MealType[]): Targets {
     carbs: Math.round(t.carbs * k),
   }
 }
+
+/** per100-состав ингредиента (таблица ingredients: kcal/protein/fat/carbs на 100 г). */
+export interface IngredientNutrition {
+  kcal: number
+  protein: number
+  fat: number
+  carbs: number
+}
+
+/** КБЖУ рецепта на порцию по граммовке и per100-составу (PLAN6.md §3.3):
+ *  Σ (per100 × amount_g / 100) / servings, округление до 1 знака.
+ *  Ингредиенты без per100-строки не считаются (в справочнике состава нет).
+ *  Используется RecipeEditor — КБЖУ своих рецептов считается на клиенте. */
+export function computeRecipeKbju(
+  amounts: Record<string, number>,
+  per100ById: Record<string, IngredientNutrition>,
+  servings: number,
+): Targets {
+  const total = { kcal: 0, protein: 0, fat: 0, carbs: 0 }
+  for (const [ingId, g] of Object.entries(amounts)) {
+    const p = per100ById[ingId]
+    if (!p) continue
+    const k = g / 100
+    total.kcal += p.kcal * k
+    total.protein += p.protein * k
+    total.fat += p.fat * k
+    total.carbs += p.carbs * k
+  }
+  const perPerson = Math.max(1, servings)
+  const round1 = (x: number) => Math.round(x * 10) / 10
+  return {
+    kcal: round1(total.kcal / perPerson),
+    protein: round1(total.protein / perPerson),
+    fat: round1(total.fat / perPerson),
+    carbs: round1(total.carbs / perPerson),
+  }
+}

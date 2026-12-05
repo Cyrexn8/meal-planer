@@ -10,6 +10,12 @@
    (б) maxRepeats 2 → каждый рецепт ≤2 раз;
    (в) без капа — регресс: план собирается, мягкий штраф из ≤3 дней не сломан;
    (г) узкий пул + кап=1 → план собирается с деградацией, warning «Повторы превышены».
+   Сценарий 11 (PLAN6.md §Г, этап 6) — speedMode (скорость готовки):
+   (а) fast → все item'ы minutes ≤ 15;
+   (б) normal → все ≤ 45, включая null-minutes;
+   (в) slow → все > 45, null исключён;
+   (г) 'any'/undefined → без фильтра (регресс);
+   (д) empty-pool подсказка: fast + meal_type без быстрых → warning содержит «Скорость».
    Запуск: node scripts/planner-test/test.cjs (нужны SUPABASE_URL/SUPABASE_SERVICE_KEY в scrapers/.env) */
 const fs = require('fs');
 const path = require('path');
@@ -603,11 +609,125 @@ async function main() {
     console.log(`  ✓ warning: «${wn}»`);
   }
 
+  // ==== Сценарий 11: speedMode — скорость готовки (PLAN6.md §Г) ====
+  console.log('\n--- Сценарий 11: speedMode (скорость готовки) ---');
+
+  // Детерминированный синтетический пул: на каждый meal_type по 2 рецепта с
+  // minutes 10 / 2 с 50 / 2 с null (копии реальных рецептов с переписанными
+  // minutes) — не зависит от фактического распределения minutes в живой БД.
+  const speedPool = [];
+  const speedByType = {};
+  for (const type of MEAL_TYPES) {
+    const six = recipes
+      .filter((r) => r.meal_types.includes(type))
+      .sort((a, b) => a.slug.localeCompare(b.slug))
+      .slice(0, 6);
+    if (six.length < 3) {
+      fail(`сценарий 11: в тест-наборе меньше 3 рецептов типа ${type} (${six.length}) — пул не собрать`);
+      continue;
+    }
+    speedByType[type] = six;
+    six.forEach((r, i) => {
+      const minutes = i % 3 === 0 ? 10 : i % 3 === 1 ? 50 : null;
+      speedPool.push({ ...r, minutes });
+    });
+  }
+  const fastCount = speedPool.filter((r) => r.minutes !== null && r.minutes <= 15).length;
+  const slowCount = speedPool.filter((r) => r.minutes !== null && r.minutes > 45).length;
+  const nullCount = speedPool.filter((r) => r.minutes === null).length;
+  console.log(`  Синтетический пул: ${speedPool.length} рецептов (fast ${fastCount}, slow ${slowCount}, null ${nullCount})`);
+  const speedBase = { ...reqStorelessBase, recipes: speedPool };
+
+  // (а) fast → все item'ы minutes ≤ 15
+  const resFast = generatePlan({ ...speedBase, days: 7, seed: 42, speedMode: 'fast' });
+  if (resFast.items.length !== 21) fail(`сценарий 11а: слотов ${resFast.items.length}/21: ${resFast.warning ?? ''}`);
+  const fastLeak = resFast.items.filter((it) => it.recipe.minutes === null || it.recipe.minutes > 15).length;
+  if (fastLeak > 0) fail(`сценарий 11а: ${fastLeak} item'ов с minutes > 15 или null при speedMode fast`);
+  else console.log(`  ✓ fast: 7×3 план, все minutes ≤ 15 (${resFast.items.length} слотов)`);
+
+  // (б) normal → все ≤ 45, включая null-minutes (null считается обычным)
+  const resNormal = generatePlan({ ...speedBase, days: 7, seed: 42, speedMode: 'normal' });
+  if (resNormal.items.length !== 21) fail(`сценарий 11б: слотов ${resNormal.items.length}/21: ${resNormal.warning ?? ''}`);
+  const normalLeak = resNormal.items.filter((it) => it.recipe.minutes !== null && it.recipe.minutes > 45).length;
+  if (normalLeak > 0) fail(`сценарий 11б: ${normalLeak} item'ов с minutes > 45 при speedMode normal`);
+  else console.log(`  ✓ normal: все minutes ≤ 45 или null (${resNormal.items.length} слотов)`);
+  // null-minutes рецепты проходят normal-фильтр (на уровне кандидатов — детерминированно)
+  const normalCands = filterCandidates('lunch', { ...speedBase, speedMode: 'normal' });
+  const normalNulls = normalCands.filter((r) => r.minutes === null).length;
+  // normal = null (2) + быстрые ≤45 (2); 50-минутные (2) исключаются
+  if (normalCands.length !== 4 || normalNulls !== 2) {
+    fail(`сценарий 11б: кандидаты lunch при normal = ${normalCands.length}/4 (2 fast + 2 null), null среди них ${normalNulls}/2`);
+  } else {
+    console.log('  ✓ normal: null-minutes рецепты остаются кандидатами (2 из 2), 50-минутные исключены');
+  }
+
+  // (в) slow → все > 45, null исключён
+  const resSlow = generatePlan({ ...speedBase, days: 7, seed: 42, speedMode: 'slow' });
+  if (resSlow.items.length !== 21) fail(`сценарий 11в: слотов ${resSlow.items.length}/21: ${resSlow.warning ?? ''}`);
+  const slowLeak = resSlow.items.filter((it) => it.recipe.minutes === null || it.recipe.minutes <= 45).length;
+  if (slowLeak > 0) fail(`сценарий 11в: ${slowLeak} item'ов с minutes ≤ 45 или null при speedMode slow`);
+  else console.log(`  ✓ slow: все minutes > 45, null исключён (${resSlow.items.length} слотов)`);
+  const slowCands = filterCandidates('lunch', { ...speedBase, speedMode: 'slow' });
+  const slowNullLeak = slowCands.filter((r) => r.minutes === null || r.minutes <= 45).length;
+  if (slowCands.length !== 2 || slowNullLeak > 0) {
+    fail(`сценарий 11в: кандидаты lunch при slow = ${slowCands.length}/2 (ожидались только 50-минутные), утечка ${slowNullLeak}`);
+  } else {
+    console.log('  ✓ slow: кандидаты — только рецепты > 45 мин (null и быстрые исключены)');
+  }
+
+  // (г) 'any'/undefined → без фильтра (регресс): кандидаты совпадают с полным пулом,
+  // план при 'any' и при undefined по одному сиду идентичен
+  for (const type of MEAL_TYPES) {
+    const full = speedPool.filter((r) => r.meal_types.includes(type)).length;
+    const anyC = filterCandidates(type, { ...speedBase, speedMode: 'any' }).length;
+    const undefC = filterCandidates(type, speedBase).length; // speedMode не передан
+    if (anyC !== full || undefC !== full) {
+      fail(`сценарий 11г: кандидаты ${type}: any ${anyC}/full ${full}, undefined ${undefC}/full ${full}`);
+    }
+  }
+  const resAny = generatePlan({ ...speedBase, days: 7, seed: 42, speedMode: 'any' });
+  const resSpeedUndef = generatePlan({ ...speedBase, days: 7, seed: 42 });
+  const anySame =
+    resAny.items.map((i) => `${i.recipe.id}:${i.servings}`).join() ===
+    resSpeedUndef.items.map((i) => `${i.recipe.id}:${i.servings}`).join();
+  if (resAny.items.length !== 21) fail(`сценарий 11г: слотов ${resAny.items.length}/21`);
+  else if (!anySame) fail("сценарий 11г: план при speedMode 'any' ≠ плану без speedMode (один seed)");
+  else console.log("  ✓ 'any' ≡ undefined: фильтра нет, планы по одному сиду идентичны");
+  // и регресс на основной базе: сценарии 1–10 не передают speedMode — фильтра нет
+  const mainUnfiltered = filterCandidates('lunch', reqStorelessBase).length;
+  const mainFull = recipes.filter((r) => r.meal_types.includes('lunch')).length;
+  if (mainUnfiltered !== mainFull) {
+    fail(`сценарий 11г: на основной базе фильтр применился без speedMode (${mainUnfiltered}/${mainFull})`);
+  } else {
+    console.log('  ✓ основная база без speedMode: фильтра нет (регресс сценариев 1–10)');
+  }
+
+  // (д) empty-pool подсказка: fast + завтраки без быстрых → warning содержит «Скорость».
+  // minutes=50 у ЛЮБОГО рецепта с 'breakfast' в meal_types (рецепт может принадлежать
+  // нескольким типам — иначе он останется быстрым завтраком из чужого набора)
+  const noFastPool = [];
+  for (const type of MEAL_TYPES) {
+    for (const r of speedByType[type] ?? []) {
+      noFastPool.push({ ...r, minutes: r.meal_types.includes('breakfast') ? 50 : 10 });
+    }
+  }
+  const resNoFast = generatePlan({
+    ...speedBase, recipes: noFastPool, days: 1, seed: 42, speedMode: 'fast',
+  });
+  const wNoFast = resNoFast.warning ?? '';
+  if (resNoFast.items.length !== 0) {
+    fail(`сценарий 11д: план собрался (${resNoFast.items.length} слотов) — ожидался пустой с warning`);
+  } else if (!wNoFast.includes('Скорость: попробуйте режим «Смешанный»')) {
+    fail(`сценарий 11д: в warning нет подсказки «Скорость…» (фактически: «${wNoFast}»)`);
+  } else {
+    console.log(`  ✓ fast без быстрых завтраков: ${wNoFast}`);
+  }
+
   // ==== Итог ====
   const uniq = new Set(result.items.map((x) => x.recipe.id)).size;
   console.log(`\nУникальных рецептов в плане с магазином: ${uniq} из ${result.items.length}`);
   if (problems.length === 0) {
-    console.log('\nЧЕКПОИНТ ФАЗЫ 1 ЭТАПА 4 + ЭТАП 5 (maxRepeats): OK (сценарии 1–10)');
+    console.log('\nЧЕКПОИНТ ФАЗЫ 1 ЭТАПА 6 (speedMode): OK (сценарии 1–11)');
     process.exit(0);
   } else {
     console.log(`\nЧЕКПОИНТ ФАЗЫ 1 ЭТАПА 4: ЕСТЬ ПРОБЛЕМЫ (${problems.length}):`);

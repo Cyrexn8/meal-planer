@@ -1046,3 +1046,49 @@ td {
   font-weight: 700;
   overflow-wrap: anywhere;
 }
+
+/* ==== RecipeEditor — свой рецепт (PLAN6.md §3.1) ==== */
+
+/* диалог шире пикера замены: строки ингредиентов «select + граммы»;
+   overflow-y — контент редактора выше вьюпорта должен скроллиться
+   (у базового .picker-panel скроллит только .picker-list) */
+.editor-head,
+.editor-panel {
+  max-width: 640px;
+}
+
+.editor-panel {
+  overflow-y: auto;
+}
+
+.editor-ing-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.editor-ing-row select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.editor-ing-row input[type='number'] {
+  width: 96px;
+  flex-shrink: 0;
+}
+
+.editor-problems {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+
+.editor-problems li {
+  margin-top: 2px;
+}
+
+.recipe-card-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}

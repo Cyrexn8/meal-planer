@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { computeTargets, scaleTargetsForSlots, type Targets } from '../lib/nutrition'
-import { type MealType } from '../lib/planner'
+import { type MealType, type SpeedMode } from '../lib/planner'
 import { generatePlanLocal, savePlan, fetchRecipeRatings, MEAL_TYPE_LABELS, type GenerateOptions, type StoreSlug } from '../lib/planData'
 import { DIET_LABELS, type DietType } from '../lib/diet'
 import { equipmentEmojis } from '../lib/equipment'
@@ -22,6 +22,8 @@ export default function PlanNew() {
   const [people, setPeople] = useState(1)
   // «Повторы блюд»: undefined = без ограничения (default), 2 = до 2 раз, 1 = каждое блюдо один раз
   const [maxRepeats, setMaxRepeats] = useState<number | undefined>(undefined)
+  // «Скорость готовки» (PLAN6.md §Г): undefined ≡ 'any' = без фильтра (default)
+  const [speedMode, setSpeedMode] = useState<SpeedMode | undefined>(undefined)
   // «Без магазина» — по умолчанию (PLAN2.md §7): магазин — опция
   const [storeSlug, setStoreSlug] = useState<StoreSlug | null>(null)
   const [budget, setBudget] = useState<number | ''>('')
@@ -88,6 +90,8 @@ export default function PlanNew() {
     try {
       const opts: GenerateOptions = {
         storeSlug,
+        // свои рецепты участвуют в генерации наравне с публичными (PLAN6.md §3.2)
+        userId,
         days,
         // легаси-параметр: при заданных slots планировщик использует их
         mealsPerDay: 3,
@@ -99,6 +103,8 @@ export default function PlanNew() {
         equipment: profileEquipment ?? undefined,
         // «Повторы блюд»: undefined = без ограничения (мягкий штраф планировщика)
         maxRepeats,
+        // «Скорость готовки»: undefined ≡ 'any' — фильтра нет (PLAN6.md §Г)
+        speedMode,
         // цель уже масштабирована под выбранные приёмы (PLAN3.md §2.3) —
         // в plans.targets попадают масштабированные значения
         targets: scaledTargets ?? targets,
@@ -186,6 +192,30 @@ export default function PlanNew() {
           <input type="radio" name="max-repeats" checked={maxRepeats === 1}
             onChange={() => setMaxRepeats(1)} />
           Каждое блюдо — 1 раз
+        </label>
+      </div>
+
+      <label>Скорость готовки</label>
+      <div className="radio-pills">
+        <label className="radio-pill">
+          <input type="radio" name="speed" checked={speedMode === undefined || speedMode === 'any'}
+            onChange={() => setSpeedMode(undefined)} />
+          Смешанный (по умолчанию)
+        </label>
+        <label className="radio-pill">
+          <input type="radio" name="speed" checked={speedMode === 'fast'}
+            onChange={() => setSpeedMode('fast')} />
+          Быстрый (до 15 мин)
+        </label>
+        <label className="radio-pill">
+          <input type="radio" name="speed" checked={speedMode === 'normal'}
+            onChange={() => setSpeedMode('normal')} />
+          Обычный (до 45 мин)
+        </label>
+        <label className="radio-pill">
+          <input type="radio" name="speed" checked={speedMode === 'slow'}
+            onChange={() => setSpeedMode('slow')} />
+          Ресторанный (45+ мин)
         </label>
       </div>
 

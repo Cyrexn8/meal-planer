@@ -4,8 +4,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
-import { slotsFor, type MealType, type PlanItem, type Recipe } from '../lib/planner'
-import { MEAL_TYPE_LABELS, fetchIngredientNames, fetchAllIngredients, rebuildShoppingList, type StoreSlug } from '../lib/planData'
+import { slotsFor, type MealType, type PlanItem, type Recipe, type SpeedMode } from '../lib/planner'
+import { MEAL_TYPE_LABELS, fetchIngredientNames, fetchAllIngredients, rebuildShoppingList, regeneratePlan, SPEED_MODE_LABELS, type StoreSlug } from '../lib/planData'
 import type { RecipeRating } from '../lib/planner'
 import { fetchRecipeRatings } from '../lib/planData'
 import { dietExcludedIngredientIds, type DietType } from '../lib/diet'
@@ -25,6 +25,8 @@ interface PlanRow {
   plan_slots: MealType[] | null
   /** жёсткий кап повторов (миграция 008); null = без ограничения (легаси/дефолт) */
   max_repeats: number | null
+  /** скорость готовки (миграция 009); null ≡ 'any' (легаси/дефолт «Смешанный») */
+  speed_mode: SpeedMode | null
   store_id: string | null
   targets: Targets & { budget?: number | null }
 }
@@ -74,20 +76,21 @@ async function fetchRecipeIngredients(): Promise<Record<string, Record<string, n
   return out
 }
 
-/** Все рецепты каталога с фолбэком до миграции 007: колонки image_url нет →
- *  повторяем без неё (эмодзи-фолбэк), страницу не сносим. */
-async function fetchAllRecipesSafe(): Promise<Recipe[]> {
+/** Все рецепты каталога (публичные + СВОИ — PLAN6.md §3.2) с фолбэком до миграции 007:
+ *  колонки image_url нет → повторяем без неё (эмодзи-фолбэк), страницу не сносим. */
+async function fetchAllRecipesSafe(userId: string): Promise<Recipe[]> {
+  const scope = `is_public.eq.true,author_id.eq.${userId}`
   const withPhoto = await supabase
     .from('recipes')
     .select('id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment,image_url')
-    .eq('is_public', true)
+    .or(scope)
   if (!withPhoto.error) {
     return (withPhoto.data ?? []).map((r) => ({ ...r, equipment: r.equipment ?? [] })) as Recipe[]
   }
   const { data } = await supabase
     .from('recipes')
     .select('id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment')
-    .eq('is_public', true)
+    .or(scope)
   return (data ?? []).map((r) => ({ ...r, equipment: r.equipment ?? [] })) as Recipe[]
 }
 
@@ -132,6 +135,7 @@ interface SlotRef {
 export default function PlanView() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const [uid, setUid] = useState<string | null>(null)
   const [plan, setPlan] = useState<PlanRow | null>(null)
   const [storeSlug, setStoreSlug] = useState<StoreSlug | null>(null)
   const [items, setItems] = useState<PlanItem[]>([])
@@ -160,6 +164,10 @@ export default function PlanView() {
   // актуальные позиции плана для пересчёта списка покупок: несколько замен подряд
   // могут случиться раньше ре-рендера, и state в этом случае отставал бы
   const itemsRef = useRef<PlanItem[]>([])
+  // in-place «Перегенерировать» (PLAN6.md §5): busy + тост/ошибка
+  const [regenBusy, setRegenBusy] = useState(false)
+  const [regenNotice, setRegenNotice] = useState('')
+  const [regenError, setRegenError] = useState('')
   useEffect(() => {
     itemsRef.current = items
   }, [items])
@@ -173,25 +181,35 @@ export default function PlanView() {
         if (!ignore) navigate('/login')
         return
       }
-      // max_repeats появляется в миграции 008: до её применения колонки нет, поэтому
-      // при ошибке селекта повторяем без неё (легаси-режим) — страница не сносится
+      const userId = session.session.user.id
+      setUid(userId)
+      // max_repeats (008) и speed_mode (009) появляются миграциями: до их применения
+      // колонок нет — при ошибке селекта повторяем без них (легаси-режим), страница не сносится
       let planRow: Record<string, unknown> | null = null
       let readErr: { message: string } | null = null
       {
         const { data, error } = await supabase
           .from('plans')
-          .select('id,days,meals_per_day,people,plan_slots,store_id,targets,max_repeats')
+          .select('id,days,meals_per_day,people,plan_slots,store_id,targets,max_repeats,speed_mode')
           .eq('id', id)
           .maybeSingle()
         if (!error) planRow = data
         else {
           const { data, error: e2 } = await supabase
             .from('plans')
-            .select('id,days,meals_per_day,people,plan_slots,store_id,targets')
+            .select('id,days,meals_per_day,people,plan_slots,store_id,targets,max_repeats')
             .eq('id', id)
             .maybeSingle()
           if (!e2) planRow = data
-          else readErr = e2
+          else {
+            const { data, error: e3 } = await supabase
+              .from('plans')
+              .select('id,days,meals_per_day,people,plan_slots,store_id,targets')
+              .eq('id', id)
+              .maybeSingle()
+            if (!e3) planRow = data
+            else readErr = e3
+          }
         }
       }
       if (readErr || !planRow) {
@@ -199,7 +217,11 @@ export default function PlanView() {
         return
       }
       if (ignore) return
-      setPlan({ ...(planRow as unknown as PlanRow), max_repeats: (planRow.max_repeats as number | null) ?? null })
+      setPlan({
+        ...(planRow as unknown as PlanRow),
+        max_repeats: (planRow.max_repeats as number | null) ?? null,
+        speed_mode: (planRow.speed_mode as SpeedMode | null) ?? null,
+      })
       // план без магазина: store_id = null — «Магазин: …» не показываем и цены не тянем
       if (planRow.store_id) {
         const { data: store } = await supabase.from('stores').select('slug').eq('id', planRow.store_id).maybeSingle()
@@ -239,12 +261,11 @@ export default function PlanView() {
       if (ignore) return
       setItems(mapped)
 
-      const all = await fetchAllRecipesSafe()
+      const all = await fetchAllRecipesSafe(userId)
       if (ignore) return
       setAllRecipes(all)
       setRecipeServings(Object.fromEntries(all.map((r) => [r.id, r.servings ?? 1])))
 
-      const userId = session.session.user.id
       const [names, rt, allIngs, allRI, profile] = await Promise.all([
         fetchIngredientNames().catch(() => ({})),
         fetchRecipeRatings().catch(() => ({})),
@@ -371,6 +392,26 @@ export default function PlanView() {
     setReplaceSlot({ day, slot })
   }
 
+  // ==== In-place «Перегенерировать» (PLAN6.md §5): новый сид, те же параметры ====
+  async function handleRegenerate() {
+    if (!id || !uid || regenBusy) return
+    setRegenBusy(true)
+    setRegenError('')
+    setRegenNotice('')
+    try {
+      const newItems = await regeneratePlan(id, uid)
+      // regen items приходят со свежим recipes!inner-join'ом по join-селекту regeneratePlan
+      itemsRef.current = newItems
+      setItems(newItems)
+      setRegenNotice('План пересобран — блюда и список покупок обновлены, отметки «взято» сохранены.')
+    } catch (e) {
+      // план не тронут — честное сообщение (warning планировщика или ошибка записи)
+      setRegenError(errMsg(e))
+    } finally {
+      setRegenBusy(false)
+    }
+  }
+
   /** выбор строки в пикере: та же запись замены, что была у деки (applyReplaceAt
    *  пересчитывает список покупок — фикс пользователя, не трогать) */
   async function handlePickerSelect(day: number, slot: number, recipe: Recipe) {
@@ -460,6 +501,10 @@ export default function PlanView() {
         <p className="muted">
           Цель: {targets?.kcal} ккал/день на человека
           {plan.max_repeats != null && <> · повторы блюд: до {plan.max_repeats}</>}
+          {/* скорость готовки (PLAN6.md §4): показываем только не-дефолт (null ≡ 'any') */}
+          {plan.speed_mode != null && plan.speed_mode !== 'any' && (
+            <> · скорость: {SPEED_MODE_LABELS[plan.speed_mode]}</>
+          )}
           {/* бюджет и магазин имеют смысл только в режиме с магазином */}
           {storeSlug && targets?.budget
             ? people > 1 && avgDayCost !== null
@@ -471,7 +516,10 @@ export default function PlanView() {
         <p>
           <button className="btn ghost" onClick={openCheck}>Проверить свайпом</button>{' '}
           <Link className="btn ghost" to={`/plan/${id}/list`}>Список покупок</Link>{' '}
-          <button className="btn ghost" onClick={() => navigate('/plan/new')}>Перегенерировать (новый план)</button>
+          {/* in-place регенерация (PLAN6.md §5) вместо редиректа на /plan/new */}
+          <button className="btn ghost" onClick={() => void handleRegenerate()} disabled={regenBusy}>
+            {regenBusy ? 'Пересобираем…' : 'Перегенерировать'}
+          </button>
         </p>
       </div>
 
@@ -479,6 +527,20 @@ export default function PlanView() {
         <div className="card">
           <p className="error-text" style={{ marginTop: 0 }}>{shopNotice}</p>
           <button className="btn small ghost" onClick={() => setShopNotice('')}>Понятно</button>
+        </div>
+      )}
+
+      {regenNotice && (
+        <div className="card">
+          <p className="muted" style={{ marginTop: 0 }}>{regenNotice}</p>
+          <button className="btn small ghost" onClick={() => setRegenNotice('')}>Понятно</button>
+        </div>
+      )}
+
+      {regenError && (
+        <div className="card">
+          <p className="error-text" style={{ marginTop: 0 }}>Пересобрать не удалось (план не изменён): {regenError}</p>
+          <button className="btn small ghost" onClick={() => setRegenError('')}>Понятно</button>
         </div>
       )}
 
