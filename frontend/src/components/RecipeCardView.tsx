@@ -1,12 +1,22 @@
-// Визуальная карточка рецепта (PLAN2.md §5; PLAN4.md §5.4): эмодзи-блок, title, бейджи типов,
-// ⏱ минуты, эмодзи требуемого инвентаря (тултип «Нужны: …»), чипы КБЖУ на порцию,
-// ингредиенты «Название · N г», шаги.
+// Визуальная карточка рецепта (PLAN2.md §5; PLAN4.md §5.4; фото PLAN5.md §Б):
+// блок обложки — фото image_url или эмодзи-фолбэк (null в БД ИЛИ ошибка загрузки
+// → эмодзи), title, бейджи типов, ⏱ минуты, эмодзи требуемого инвентаря
+// (тултип «Нужны: …»), чипы КБЖУ на порцию, ингредиенты «Название · N г», шаги.
 // Используется в свайп-ленте (variant="deck" — без собственной рамки, её даёт .swipe-card)
-// и в каталоге /recipes (variant="grid" — самодостаточная карточка сетки).
+// и в каталоге /recipes (variant="grid" — самодостаточная карточка сетки);
+// в плане карточки наследуют фото и масштаб порций (scale, PLAN5.md §В.3).
+import { useState } from 'react'
 import { recipeEmoji } from '../lib/recipeEmoji'
 import { MEAL_TYPE_LABELS } from '../lib/planData'
 import { EQUIPMENT_LABELS, equipmentEmojis } from '../lib/equipment'
+import { BASE_URL } from '../lib/baseUrl'
 import type { Recipe, RecipeRating } from '../lib/planner'
+
+/** «1 порция / 2 порции / 5 порций» — для подписи масштабированных порций */
+function pluralServings(n: number): string {
+  if (n === 1) return 'порция'
+  return n < 5 ? 'порции' : 'порций'
+}
 
 interface RecipeCardViewProps {
   recipe: Recipe
@@ -19,6 +29,12 @@ interface RecipeCardViewProps {
   /** если задан — показать кнопки ♥/✗ (каталог); в ленте кнопки не нужны (жест + SwipeDeck) */
   onRate?: (rating: RecipeRating) => void
   variant?: 'deck' | 'grid'
+  /** Масштаб порций внутри плана (PLAN5.md §В.3): граммовки × totalServings/perRecipeServings,
+   *  подпись «{totalServings} порций (по {perPerson} на человека)» при people > 1.
+   *  Без scale — рецепт «как в книге» (лента, каталог). */
+  scale?: { perRecipeServings: number; totalServings: number }
+  /** человек в плане — только для подписи порций при scale (default 1) */
+  people?: number
 }
 
 export default function RecipeCardView({
@@ -28,9 +44,23 @@ export default function RecipeCardView({
   rating = null,
   onRate,
   variant = 'grid',
+  scale,
+  people = 1,
 }: RecipeCardViewProps) {
   const servings = recipe.servings || 1
   const shownRating = rating ?? null
+  // фото: id рецепта, у которого картинка не загрузилась (битый URL/файл) —
+  // для этого рецепта показываем эмодзи; по recipe.id, чтобы state корректно
+  // вёл себя при переиспользовании экземпляра компонента другим рецептом
+  const [brokenPhotoFor, setBrokenPhotoFor] = useState<string | null>(null)
+  const photoSrc = recipe.image_url ? `${BASE_URL}${recipe.image_url}` : null
+  const showPhoto = photoSrc !== null && brokenPhotoFor !== recipe.id
+  // масштаб граммовок: amount_g — на ВСЕ порции рецепта; в плане item занимает
+  // totalServings порций, граммовка на порцию × totalServings (округление до целых г)
+  const portionsNote =
+    scale && people > 1
+      ? `${scale.totalServings} ${pluralServings(scale.totalServings)} (по ${scale.totalServings / people} на человека)`
+      : null
   // Эмодзи требуемого инвентаря в мета-строке; пусто → ничего не выводим (PLAN4.md §5.4)
   const equipStr = equipmentEmojis(recipe.equipment)
   const equipTitle =
@@ -42,8 +72,19 @@ export default function RecipeCardView({
 
   const body = (
     <>
-      <div className="recipe-emoji-block" aria-hidden="true">
-        {recipeEmoji(recipe)}
+      <div className={showPhoto ? 'recipe-emoji-block has-photo' : 'recipe-emoji-block'} aria-hidden="true">
+        {showPhoto ? (
+          <img
+            className="recipe-photo"
+            src={photoSrc}
+            alt={recipe.title}
+            loading="lazy"
+            onLoad={(e) => e.currentTarget.classList.add('is-loaded')}
+            onError={() => setBrokenPhotoFor(recipe.id)}
+          />
+        ) : (
+          recipeEmoji(recipe)
+        )}
       </div>
       <div className="recipe-card-title">{recipe.title}</div>
       <div className="recipe-card-meta">
@@ -66,11 +107,13 @@ export default function RecipeCardView({
         <span className="chip chip-fat">Ж {Math.round(recipe.fat)} г</span>
         <span className="chip chip-carbs">У {Math.round(recipe.carbs)} г</span>
       </div>
+      {portionsNote && <div className="recipe-portions-note">{portionsNote}</div>}
       {Object.keys(amounts).length > 0 && (
         <ul className="recipe-ings">
           {Object.entries(amounts).map(([ingId, g]) => (
             <li key={ingId}>
-              {ingredientNames[ingId] ?? 'Ингредиент'} · {Math.round(g / servings)} г
+              {ingredientNames[ingId] ?? 'Ингредиент'} ·{' '}
+              {Math.round(scale ? (g / scale.perRecipeServings) * scale.totalServings : g / servings)} г
             </li>
           ))}
         </ul>

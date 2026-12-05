@@ -46,11 +46,26 @@ export interface RecipeBundle {
   recipeServings: Record<string, number>
 }
 
+// select рецептов с фото и без (PLAN5.md §Б.1): до применения миграции 007 колонки
+// image_url в БД нет — селект с ней падает целиком, поэтому при ошибке повторяем
+// без фото (эмодзи-фолбэк), а не сносим генерацию/ленту/каталог
+const RECIPES_SELECT = 'id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment'
+const RECIPES_SELECT_PHOTO = `${RECIPES_SELECT},image_url`
+
 export async function fetchRecipes(): Promise<RecipeBundle> {
-  const { data: recipes, error } = await supabase
+  let { data: recipes, error } = await supabase
     .from('recipes')
-    .select('id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment')
+    .select(RECIPES_SELECT_PHOTO)
     .eq('is_public', true)
+  if (error) {
+    // миграция 007 не применена (колонки image_url нет) — повторяем без фото
+    const retry = await supabase
+      .from('recipes')
+      .select(RECIPES_SELECT)
+      .eq('is_public', true)
+    recipes = retry.data as typeof recipes
+    error = retry.error
+  }
   if (error) throw error
   const { data: links, error: err2 } = await supabase
     .from('recipe_ingredients')
@@ -265,6 +280,9 @@ export interface GenerateOptions {
   /** Инвентарь пользователя из profiles.equipment; undefined/[] = фильтр по инвентарю
    *  не применяется (легаси-пользователи и «снял всё») */
   equipment?: string[]
+  /** Жёсткий кап повторов одного блюда во всём плане (undefined = без ограничения);
+   *  пишется в plans.max_repeats при сохранении (миграция 008) */
+  maxRepeats?: number
   targets: Targets
   budgetPerDay?: number
   excludedIngredientIds: string[]
@@ -359,6 +377,8 @@ export async function generatePlanLocal(opts: GenerateOptions): Promise<Generate
     people: opts.people,
     // инвентарь пользователя: []/undefined планировщик трактует как «фильтр выключен»
     equipment: opts.equipment,
+    // жёсткий кап повторов (undefined = без ограничения, работает мягкий штраф)
+    maxRepeats: opts.maxRepeats,
     targets: opts.targets,
     // бюджет имеет смысл только с ценами; без магазина планировщик его игнорирует
     budgetPerDay: storeData === null ? undefined : opts.budgetPerDay,
@@ -395,6 +415,9 @@ export async function savePlan(userId: string, opts: GenerateOptions, plan: Gene
       plan_slots: slots,
       store_id: plan.storeData?.storeId ?? null,
       targets: { ...opts.targets, budget: opts.budgetPerDay ?? null },
+      // кап повторов: пишем только когда задан — до применения миграции 008 планы
+      // с настройкой «Без ограничений» (default) сохраняются без этой колонки
+      ...(opts.maxRepeats !== undefined ? { max_repeats: opts.maxRepeats } : {}),
     })
     .select('id')
     .single()

@@ -749,6 +749,22 @@ td {
   flex-shrink: 0;
 }
 
+/* фото блюда в блоке обложки (PLAN5.md §Б): cover, фиксированная высота блока —
+   layout не дёргается; плавное появление после загрузки; битый URL/onerror →
+   компонент скрыт img и показывает эмодзи */
+.recipe-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 16px;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.recipe-photo.is-loaded {
+  opacity: 1;
+}
+
 /* счётчики ленты: «N из M · ♥ X · ✗ Z» */
 .swipe-stats {
   display: flex;
@@ -793,6 +809,14 @@ td {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+/* подпись масштабированных порций в карточке внутри плана (PLAN5.md §В.3):
+   «N порций (по M на человека)» — над списком ингредиентов */
+.recipe-portions-note {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 600;
 }
 
 .recipe-ings {
@@ -952,4 +976,73 @@ td {
 .picker-head .btn.ghost {
   color: #fff;
   border-color: rgba(255, 255, 255, 0.5);
+}
+
+/* ==== RecipePicker — скролл-список замены блюда (PLAN5.md §В.2) ==== */
+
+.picker-panel {
+  width: 100%;
+  max-width: 560px;
+  max-height: calc(100vh - 90px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  padding: 12px;
+}
+
+.picker-search {
+  width: 100%;
+}
+
+.picker-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+
+.picker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 4px;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.picker-row:first-child {
+  border-top: none;
+}
+
+.picker-row:hover {
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.picker-thumb {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.6rem;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(20, 184, 166, 0.1) 55%, rgba(245, 158, 11, 0.1));
+  overflow: hidden;
+}
+
+.picker-thumb-photo {
+  object-fit: cover;
+}
+
+.picker-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.picker-row-title {
+  font-weight: 700;
+  overflow-wrap: anywhere;
 }

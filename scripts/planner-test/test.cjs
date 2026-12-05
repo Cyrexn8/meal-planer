@@ -5,6 +5,11 @@
    (б) equipment undefined → фильтра нет (регресс легаси);
    (в) equipment [] → то же, что (б);
    (г) совместимость dislike + equipment + diet; сообщение блокеров с «Нужный инвентарь».
+   Сценарий 10 (PLAN5.md §В.1, этап 5) — maxRepeats (жёсткий кап повторов):
+   (а) maxRepeats 1 → 7×3, каждый рецепт ≤1 раза;
+   (б) maxRepeats 2 → каждый рецепт ≤2 раз;
+   (в) без капа — регресс: план собирается, мягкий штраф из ≤3 дней не сломан;
+   (г) узкий пул + кап=1 → план собирается с деградацией, warning «Повторы превышены».
    Запуск: node scripts/planner-test/test.cjs (нужны SUPABASE_URL/SUPABASE_SERVICE_KEY в scrapers/.env) */
 const fs = require('fs');
 const path = require('path');
@@ -493,17 +498,19 @@ async function main() {
   if (comboBad > 0) fail(`сценарий 9г: ${comboBad} нарушений (дизлайк/диета/инвентарь) в совместном плане`);
   else console.log(`  ✓ dislike(${Object.keys(dislikedEq).length}) + pescatarian + ['stove'] вместе: план чист по всем трём фильтрам`);
 
-  // сообщение блокеров: vegan + ['stove'] — пустой завтрак, «Нужный инвентарь» после списка продуктов
-  const veganIds = new Set(dietExcludedIngredientIds(ingredients, 'vegan'));
+  // сообщение блокеров: инвентарь ['grill_pan'] + исключены ВСЕ ингредиенты — пустой
+  // завтрак гарантирован при любом наполнении базы, «Нужный инвентарь» после списка
+  // продуктов. (До этапа 5 хватало vegan + ['stove'] — теперь веганские завтраки
+  // существуют, поэтому блокеры проверяем на полном исключении продуктов.)
   const ingNameById = new Map(ingredients.map((i) => [i.id, i.name]));
   const resVeganEq = generatePlan({
-    ...reqEqBase, days: 1, seed: 42, equipment: ['stove'],
-    excludedIngredientIds: [...veganIds],
+    ...reqEqBase, days: 1, seed: 42, equipment: ['grill_pan'],
+    excludedIngredientIds: ingredients.map((i) => i.id),
     ingredientNames: Object.fromEntries(ingNameById),
   });
-  const expectedEquip = [...new Set(recipesEq.filter((r) => r.meal_types.includes('breakfast')).flatMap((r) => (r.equipment ?? []).filter((e) => e !== 'stove')))].sort();
+  const expectedEquip = [...new Set(recipesEq.filter((r) => r.meal_types.includes('breakfast')).flatMap((r) => (r.equipment ?? []).filter((e) => !['grill_pan'].includes(e))))].sort();
   const w = resVeganEq.warning ?? '';
-  console.log(`  Блокеры vegan+['stove']: ${w}`);
+  console.log(`  Блокеры vegan+['grill_pan']: ${w}`);
   if (resVeganEq.items.length !== 0) fail('сценарий 9г: vegan-план собрался (ожидался пустой с warning)');
   if (!w.includes('Чаще всего не хватает:')) fail('сценарий 9г: в warning нет списка нехватки продуктов');
   if (expectedEquip.length > 0 && !w.includes('Нужный инвентарь:')) {
@@ -516,11 +523,91 @@ async function main() {
     else console.log(`  ✓ «Нужный инвентарь: ${expectedLabels.join(', ')}» в сообщении блокеров (после продуктов)`);
   }
 
+  // ==== Сценарий 10: maxRepeats — жёсткий кап повторов (PLAN5.md §В.1) ====
+  console.log('\n--- Сценарий 10: maxRepeats (жёсткий кап повторов) ---');
+
+  const usageStats = (items) => {
+    const counts = new Map();
+    for (const it of items) counts.set(it.recipe.id, (counts.get(it.recipe.id) ?? 0) + 1);
+    return counts;
+  };
+
+  // (а) maxRepeats 1: 7×3, каждый рецепт не более 1 раза
+  const resCap1 = generatePlan({ ...reqStorelessBase, days: 7, seed: 42, maxRepeats: 1 });
+  if (resCap1.items.length !== 21) fail(`сценарий 10а: слотов ${resCap1.items.length}/21`);
+  const u1 = usageStats(resCap1.items);
+  const over1 = [...u1.values()].filter((c) => c > 1).length;
+  if (over1 > 0) fail(`сценарий 10а: ${over1} рецептов повторились при maxRepeats=1`);
+  else console.log(`  ✓ maxRepeats=1: ${u1.size} уникальных на 21 слот, повторов 0`);
+
+  // (б) maxRepeats 2: каждый рецепт не более 2 раз
+  const resCap2 = generatePlan({ ...reqStorelessBase, days: 7, seed: 42, maxRepeats: 2 });
+  if (resCap2.items.length !== 21) fail(`сценарий 10б: слотов ${resCap2.items.length}/21`);
+  const u2 = usageStats(resCap2.items);
+  const over2 = [...u2.values()].filter((c) => c > 2).length;
+  if (over2 > 0) fail(`сценарий 10б: ${over2} рецептов >2 раз при maxRepeats=2`);
+  else console.log(`  ✓ maxRepeats=2: ${u2.size} уникальных на 21 слот, максимум ×2`);
+
+  // (в) без капа — регресс: план собирается, разнообразие сохраняется (мягкий штраф жив)
+  const resNoCap = generatePlan({ ...reqStorelessBase, days: 7, seed: 42 });
+  if (resNoCap.items.length !== 21) fail(`сценарий 10в: слотов ${resNoCap.items.length}/21`);
+  const distinctNoCap = usageStats(resNoCap.items).size;
+  console.log(`  Без капа: ${distinctNoCap} уникальных рецептов на 21 слот (seed 42)`);
+  if (distinctNoCap < 10) {
+    fail(`сценарий 10в: без капа только ${distinctNoCap} уникальных рецептов из 21 слота — план однообразен`);
+  } else {
+    console.log('  ✓ без капа: план собирается, разнообразие на месте (мягкий штраф ≤3 дней не сломан)');
+  }
+  // мягкий штраф всё ещё в игре: за 30 сидов 1-дневных планов доля с повторами
+  // соседних дней должна быть невелика (штраф 0.5 отбивает случайные повторы)
+  let adjacentRepeatPlans = 0;
+  for (let s = 1; s <= 30; s++) {
+    const res = generatePlan({ ...reqStorelessBase, days: 2, seed: s });
+    const day0 = res.items.filter((x) => x.day === 0).map((x) => x.recipe.id);
+    const day1 = res.items.filter((x) => x.day === 1).map((x) => x.recipe.id);
+    if (day0.some((id) => day1.includes(id))) adjacentRepeatPlans++;
+  }
+  const repeatShare = adjacentRepeatPlans / 30;
+  console.log(`  Планов из 30 (2 дня) с повтором рецепта в соседнем дне: ${adjacentRepeatPlans} (${(repeatShare * 100).toFixed(0)}%)`);
+  if (repeatShare > 0.5) {
+    fail(`сценарий 10в: повторы в соседних днях в ${adjacentRepeatPlans}/30 планах — мягкий штраф, похоже, не работает`);
+  }
+
+  // (г) узкий пул + кап=1 → деградация: план собирается, warning «Повторы превышены»
+  const narrow = [];
+  for (const type of MEAL_TYPES) {
+    const pool = recipes
+      .filter((r) => r.meal_types.includes(type))
+      .sort((a, b) => a.slug.localeCompare(b.slug))
+      .slice(0, 2);
+    narrow.push(...pool);
+  }
+  console.log(`  Узкий пул: ${narrow.length} рецептов (по 2 на meal_type)`);
+  const resNarrow = generatePlan({
+    ...reqStorelessBase, recipes: narrow, days: 7, seed: 42, maxRepeats: 1,
+  });
+  const narrowIds = new Set(narrow.map((r) => r.id));
+  const leak = resNarrow.items.filter((it) => !narrowIds.has(it.recipe.id)).length;
+  if (resNarrow.items.length !== 21) {
+    fail(`сценарий 10г: план не собрался (${resNarrow.items.length}/21): ${resNarrow.warning ?? ''}`);
+  } else if (leak > 0) {
+    fail(`сценарий 10г: ${leak} item'ов вне узкого пула`);
+  } else {
+    const uN = usageStats(resNarrow.items);
+    console.log(`  ✓ узкий пул + кап=1: план собран (${uN.size} уникальных на 21 слот), деградация честная`);
+  }
+  const wn = resNarrow.warning ?? '';
+  if (!wn.includes('Повторы превышены')) {
+    fail(`сценарий 10г: в warning нет «Повторы превышены» (фактически: «${wn}»)`);
+  } else {
+    console.log(`  ✓ warning: «${wn}»`);
+  }
+
   // ==== Итог ====
   const uniq = new Set(result.items.map((x) => x.recipe.id)).size;
   console.log(`\nУникальных рецептов в плане с магазином: ${uniq} из ${result.items.length}`);
   if (problems.length === 0) {
-    console.log('\nЧЕКПОИНТ ФАЗЫ 1 ЭТАПА 4: OK (сценарии 1–9)');
+    console.log('\nЧЕКПОИНТ ФАЗЫ 1 ЭТАПА 4 + ЭТАП 5 (maxRepeats): OK (сценарии 1–10)');
     process.exit(0);
   } else {
     console.log(`\nЧЕКПОИНТ ФАЗЫ 1 ЭТАПА 4: ЕСТЬ ПРОБЛЕМЫ (${problems.length}):`);

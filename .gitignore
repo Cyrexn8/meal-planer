@@ -11,3 +11,6 @@ venv/
 .DS_Store
 *.log
 .playwright-mcp/
+# рабочие образцы фото куратора (этап 5 §Б) — в репозиторий не заливаются,
+# готовые файлы кладутся в frontend/public/recipes/<slug>.jpg
+photo-samples/

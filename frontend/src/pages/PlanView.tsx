@@ -13,6 +13,7 @@ import { recipeEmoji } from '../lib/recipeEmoji'
 import { errMsg } from '../lib/errMsg'
 import type { Targets } from '../lib/nutrition'
 import SwipeDeck, { type SwipeDir } from '../components/SwipeDeck'
+import RecipePicker from '../components/RecipePicker'
 
 interface PlanRow {
   id: string
@@ -22,6 +23,8 @@ interface PlanRow {
   people: number
   /** порядок слотов; null у легаси-планов → slotsFor(meals_per_day) */
   plan_slots: MealType[] | null
+  /** жёсткий кап повторов (миграция 008); null = без ограничения (легаси/дефолт) */
+  max_repeats: number | null
   store_id: string | null
   targets: Targets & { budget?: number | null }
 }
@@ -71,6 +74,23 @@ async function fetchRecipeIngredients(): Promise<Record<string, Record<string, n
   return out
 }
 
+/** Все рецепты каталога с фолбэком до миграции 007: колонки image_url нет →
+ *  повторяем без неё (эмодзи-фолбэк), страницу не сносим. */
+async function fetchAllRecipesSafe(): Promise<Recipe[]> {
+  const withPhoto = await supabase
+    .from('recipes')
+    .select('id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment,image_url')
+    .eq('is_public', true)
+  if (!withPhoto.error) {
+    return (withPhoto.data ?? []).map((r) => ({ ...r, equipment: r.equipment ?? [] })) as Recipe[]
+  }
+  const { data } = await supabase
+    .from('recipes')
+    .select('id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment')
+    .eq('is_public', true)
+  return (data ?? []).map((r) => ({ ...r, equipment: r.equipment ?? [] })) as Recipe[]
+}
+
 /** Тонкий прогресс-бар дня к цели (PLAN2.md §8): заполнение = min(100, факт/цель×100)%,
  *  цвет primary внутри коридора 85–115%, иначе янтарное предупреждение. */
 function ProgressBar({ label, value, goal }: { label: string; value: number; goal: number }) {
@@ -95,6 +115,15 @@ function servingsBadge(n: number): string {
   return n < 5 ? `×${n} порции` : `×${n} порций`
 }
 
+/** Бейдж порций строки приёма: при people > 1 — «N порц. (по M на чел)» (PLAN5.md §В.3). */
+function servingsBadgeFor(n: number, people: number): string {
+  if (people > 1) {
+    const perPerson = n / people
+    return `${n} порц. (${perPerson} на чел)`
+  }
+  return servingsBadge(n)
+}
+
 interface SlotRef {
   day: number
   slot: number
@@ -112,9 +141,8 @@ export default function PlanView() {
   const [ingredientNames, setIngredientNames] = useState<Record<string, string>>({})
   const [priceMap, setPriceMap] = useState<Record<string, number | undefined> | null>(null)
   const [ratings, setRatings] = useState<Record<string, RecipeRating>>({})
-  // оверлей «Заменить»: слот + текущая дека ([...альтернативы, текущий] — текущий последним)
+  // оверлей «Заменить»: RecipePicker — скролл-список с поиском (PLAN5.md §В.2)
   const [replaceSlot, setReplaceSlot] = useState<SlotRef | null>(null)
-  const [replaceDeck, setReplaceDeck] = useState<Recipe[]>([])
   // оверлей «Проверить свайпом»: последовательный обход всех слотов
   const [checkSlot, setCheckSlot] = useState<SlotRef | null>(null)
   const [checkDeck, setCheckDeck] = useState<Recipe[]>([])
@@ -145,17 +173,33 @@ export default function PlanView() {
         if (!ignore) navigate('/login')
         return
       }
-      const { data: planRow, error: e1 } = await supabase
-        .from('plans')
-        .select('id,days,meals_per_day,people,plan_slots,store_id,targets')
-        .eq('id', id)
-        .maybeSingle()
-      if (e1 || !planRow) {
+      // max_repeats появляется в миграции 008: до её применения колонки нет, поэтому
+      // при ошибке селекта повторяем без неё (легаси-режим) — страница не сносится
+      let planRow: Record<string, unknown> | null = null
+      let readErr: { message: string } | null = null
+      {
+        const { data, error } = await supabase
+          .from('plans')
+          .select('id,days,meals_per_day,people,plan_slots,store_id,targets,max_repeats')
+          .eq('id', id)
+          .maybeSingle()
+        if (!error) planRow = data
+        else {
+          const { data, error: e2 } = await supabase
+            .from('plans')
+            .select('id,days,meals_per_day,people,plan_slots,store_id,targets')
+            .eq('id', id)
+            .maybeSingle()
+          if (!e2) planRow = data
+          else readErr = e2
+        }
+      }
+      if (readErr || !planRow) {
         if (!ignore) setError('План не найден или недоступен')
         return
       }
       if (ignore) return
-      setPlan(planRow as PlanRow)
+      setPlan({ ...(planRow as unknown as PlanRow), max_repeats: (planRow.max_repeats as number | null) ?? null })
       // план без магазина: store_id = null — «Магазин: …» не показываем и цены не тянем
       if (planRow.store_id) {
         const { data: store } = await supabase.from('stores').select('slug').eq('id', planRow.store_id).maybeSingle()
@@ -166,13 +210,27 @@ export default function PlanView() {
         setStoreSlug(null)
       }
 
-      const { data: itemRows, error: e2 } = await supabase
-        .from('plan_items')
-        .select('day,slot,servings,recipe_id,recipes!inner(id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment)')
-        .eq('plan_id', id)
-      if (e2) {
-        if (!ignore) setError(e2.message)
-        return
+      // recipes!inner join: image_url в join-селекте — с фолбэком до миграции 007
+      const joinSelect = 'day,slot,servings,recipe_id,recipes!inner(id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment)'
+      const joinSelectPhoto = 'day,slot,servings,recipe_id,recipes!inner(id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment,image_url)'
+      let itemRows: Array<{ day: number; slot: number; servings: number }> | null = null
+      {
+        const { data, error } = await supabase
+          .from('plan_items')
+          .select(joinSelectPhoto)
+          .eq('plan_id', id)
+        if (!error) itemRows = data
+        else {
+          const { data, error: e2 } = await supabase
+            .from('plan_items')
+            .select(joinSelect)
+            .eq('plan_id', id)
+          if (e2) {
+            if (!ignore) setError(e2.message)
+            return
+          }
+          itemRows = data
+        }
       }
       const mapped: PlanItem[] = (itemRows ?? []).map((row) => {
         const r = (row as unknown as { recipes: Recipe }).recipes
@@ -181,11 +239,7 @@ export default function PlanView() {
       if (ignore) return
       setItems(mapped)
 
-      const { data: recs } = await supabase
-        .from('recipes')
-        .select('id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment')
-        .eq('is_public', true)
-      const all = (recs ?? []).map((r) => ({ ...r, equipment: r.equipment ?? [] })) as Recipe[]
+      const all = await fetchAllRecipesSafe()
       if (ignore) return
       setAllRecipes(all)
       setRecipeServings(Object.fromEntries(all.map((r) => [r.id, r.servings ?? 1])))
@@ -255,9 +309,10 @@ export default function PlanView() {
 
   /** Колода слота: альтернативы того же meal_type (не дизлайкнутые, не текущий,
    *  без ингредиентов вне диеты/исключений профиля, инвентарь ⊆ инвентаря пользователя —
-   *  при непустом deckEquipment; сортировка по |Δkcal|, максимум 12);
+   *  при непустом deckEquipment; сортировка по |Δkcal|; limit — максимум карточек,
+   *  Infinity = все (RecipePicker сам обрежет до 50));
    *  prependCurrent — текущий первой карточкой (режим «Проверить свайпом»). */
-  function deckFor(day: number, slot: number, prependCurrent: boolean): Recipe[] {
+  function deckFor(day: number, slot: number, prependCurrent: boolean, limit = 12): Recipe[] {
     const current = itemAt(day, slot)
     if (!current) return []
     const type = slots[slot]
@@ -276,7 +331,7 @@ export default function PlanView() {
         return true
       })
       .sort((a, b) => Math.abs(a.kcal - current.recipe.kcal) - Math.abs(b.kcal - current.recipe.kcal))
-      .slice(0, 12)
+      .slice(0, limit)
     if (!prependCurrent) return alternatives
     return [current.recipe, ...alternatives]
   }
@@ -311,29 +366,16 @@ export default function PlanView() {
     return true
   }
 
-  // ==== Оверлей «Заменить» ====
+  // ==== Оверлей «Заменить» (RecipePicker, PLAN5.md §В.2) ====
   function openReplace(day: number, slot: number) {
-    // верх = альтернативы (по |Δkcal| к текущему), текущий рецепт — последней карточкой
-    const current = itemAt(day, slot)
-    setReplaceDeck(current ? [...deckFor(day, slot, false), current.recipe] : [])
     setReplaceSlot({ day, slot })
   }
 
-  async function handleReplaceSwipe(recipe: Recipe, dir: SwipeDir) {
-    const ref = replaceSlot
-    if (!ref) return
-    if (dir === 'left') {
-      // следующая карточка; дека кончилась → «Варианты закончились — остаётся текущее блюдо»
-      if (replaceDeck.length <= 1) setReplaceDeck([])
-      else setReplaceDeck(replaceDeck.slice(1))
-      return
-    }
-    // вправо: подтвердить показанную карточку
-    const current = itemAt(ref.day, ref.slot)
-    if (current && recipe.id !== current.recipe.id) {
-      const ok = await applyReplaceAt(ref.day, ref.slot, recipe)
-      if (!ok) return // ошибка уже показана; деку не трогаем
-    }
+  /** выбор строки в пикере: та же запись замены, что была у деки (applyReplaceAt
+   *  пересчитывает список покупок — фикс пользователя, не трогать) */
+  async function handlePickerSelect(day: number, slot: number, recipe: Recipe) {
+    const ok = await applyReplaceAt(day, slot, recipe)
+    if (!ok) return // ошибка уже показана; пикер остаётся открытым
     setReplaceSlot(null)
   }
 
@@ -417,6 +459,7 @@ export default function PlanView() {
         </h1>
         <p className="muted">
           Цель: {targets?.kcal} ккал/день на человека
+          {plan.max_repeats != null && <> · повторы блюд: до {plan.max_repeats}</>}
           {/* бюджет и магазин имеют смысл только в режиме с магазином */}
           {storeSlug && targets?.budget
             ? people > 1 && avgDayCost !== null
@@ -495,7 +538,9 @@ export default function PlanView() {
                           У {Math.round((item.recipe.carbs * item.servings) / people)} г
                         </span>
                         {perPersonServings > 1 && (
-                          <span className="badge badge-active">{servingsBadge(perPersonServings)}</span>
+                          <span className="badge badge-active">
+                            {servingsBadgeFor(item.servings, people)}
+                          </span>
                         )}
                         {cost !== null && (
                           <span className="chip">
@@ -518,32 +563,21 @@ export default function PlanView() {
         })}
       </div>
 
-      {/* Оверлей «Заменить»: дека альтернатив, текущий рецепт — последней карточкой */}
+      {/* Оверлей «Заменить»: RecipePicker — скролл-список с поиском (PLAN5.md §В.2) */}
       {replaceSlot && (
-        <div className="picker-overlay">
-          <div className="picker-head">
-            <strong>
-              Заменить · День {replaceSlot.day + 1} · {MEAL_TYPE_LABELS[slots[replaceSlot.slot]]}
-            </strong>
-            <button className="btn small ghost" onClick={() => setReplaceSlot(null)}>Закрыть</button>
-          </div>
-          {replaceDeck.length === 0 ? (
-            <div className="card" style={{ textAlign: 'center', maxWidth: 480 }}>
-              <p style={{ marginTop: 0 }}>Варианты закончились — остаётся текущее блюдо.</p>
-              <button className="btn" onClick={() => setReplaceSlot(null)}>Закрыть</button>
-            </div>
-          ) : (
-            <SwipeDeck
-              recipes={replaceDeck}
-              amountsByRecipe={recipeIngredients}
-              ingredientNames={ingredientNames}
-              stampRight="Выбрать ✓"
-              stampLeft="Дальше ✗"
-              onSwipe={(recipe, dir) => void handleReplaceSwipe(recipe, dir)}
-              keyboard
-            />
-          )}
-        </div>
+        <RecipePicker
+          title={`Заменить · День ${replaceSlot.day + 1} · ${MEAL_TYPE_LABELS[slots[replaceSlot.slot]]}`}
+          recipes={deckFor(replaceSlot.day, replaceSlot.slot, false, Infinity)}
+          currentRecipeId={itemAt(replaceSlot.day, replaceSlot.slot)?.recipe.id ?? ''}
+          slotServings={itemAt(replaceSlot.day, replaceSlot.slot)?.servings}
+          people={people}
+          onSelect={(recipe) => {
+            const ref = replaceSlot
+            if (!ref) return
+            void handlePickerSelect(ref.day, ref.slot, recipe)
+          }}
+          onClose={() => setReplaceSlot(null)}
+        />
       )}
 
       {/* Оверлей «Проверить свайпом»: день за днём, слот за слотом */}
@@ -579,6 +613,16 @@ export default function PlanView() {
               onSwipe={(recipe, dir) => void handleCheckSwipe(recipe, dir)}
               keyboard
               showBehind={false}
+              // масштаб порций — только карточка ТЕКУЩЕГО рецепта слота (PLAN5.md §В.3);
+              // альтернативы показываются «как в книге» — совпадение по id, дека срезается
+              scaleFor={(r) => {
+                if (!checkSlot) return undefined
+                const cur = itemAt(checkSlot.day, checkSlot.slot)
+                return cur && r.id === cur.recipe.id
+                  ? { perRecipeServings: cur.recipe.servings, totalServings: cur.servings }
+                  : undefined
+              }}
+              people={people}
             />
           )}
         </div>

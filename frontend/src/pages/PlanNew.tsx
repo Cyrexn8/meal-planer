@@ -20,6 +20,8 @@ export default function PlanNew() {
   const [slots, setSlots] = useState<MealType[]>(['breakfast', 'lunch', 'dinner'])
   // человек в плане: порции ×N, покупки масштабируются, КБЖУ на человека
   const [people, setPeople] = useState(1)
+  // «Повторы блюд»: undefined = без ограничения (default), 2 = до 2 раз, 1 = каждое блюдо один раз
+  const [maxRepeats, setMaxRepeats] = useState<number | undefined>(undefined)
   // «Без магазина» — по умолчанию (PLAN2.md §7): магазин — опция
   const [storeSlug, setStoreSlug] = useState<StoreSlug | null>(null)
   const [budget, setBudget] = useState<number | ''>('')
@@ -95,6 +97,8 @@ export default function PlanNew() {
         // инвентарь профиля; null → undefined (нет профиля — фильтр не задаётся),
         // [] проходит как «фильтр выключен» (планировщик трактует пустой как выключенный)
         equipment: profileEquipment ?? undefined,
+        // «Повторы блюд»: undefined = без ограничения (мягкий штраф планировщика)
+        maxRepeats,
         // цель уже масштабирована под выбранные приёмы (PLAN3.md §2.3) —
         // в plans.targets попадают масштабированные значения
         targets: scaledTargets ?? targets,
@@ -165,6 +169,25 @@ export default function PlanNew() {
             : `Цель дня: ${scaledTargets.kcal} ккал из ${targets?.kcal} — без ${missedSlots.join(', ')}`}
         </p>
       )}
+
+      <label>Повторы блюд</label>
+      <div className="radio-pills">
+        <label className="radio-pill">
+          <input type="radio" name="max-repeats" checked={maxRepeats === undefined}
+            onChange={() => setMaxRepeats(undefined)} />
+          Без ограничений (по умолчанию)
+        </label>
+        <label className="radio-pill">
+          <input type="radio" name="max-repeats" checked={maxRepeats === 2}
+            onChange={() => setMaxRepeats(2)} />
+          До 2 раз
+        </label>
+        <label className="radio-pill">
+          <input type="radio" name="max-repeats" checked={maxRepeats === 1}
+            onChange={() => setMaxRepeats(1)} />
+          Каждое блюдо — 1 раз
+        </label>
+      </div>
 
       <label>Магазин</label>
       <div className="radio-pills">

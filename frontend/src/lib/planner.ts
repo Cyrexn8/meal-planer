@@ -25,6 +25,9 @@ export interface Recipe {
   steps: string[]
   /** Требуемый инвентарь (подмножество Equipment); []/undefined = ничего не требует */
   equipment?: string[]
+  /** Фото блюда (миграция 007): относительный путь '/recipes/<slug>.jpg'; null = нет фото
+   *  (эмодзи-фолбэк). Фронт префиксует import.meta.env.BASE_URL (GitHub Pages в подпапке). */
+  image_url?: string | null
 }
 
 export interface PlanItem {
@@ -64,6 +67,11 @@ export interface PlanRequest {
   ingredientNames?: Record<string, string>
   /** recipeId → оценка пользователя; dislike исключает рецепт, like повышает частоту */
   recipeRatings?: Record<string, 'like' | 'dislike'>
+  /** Жёсткий кап повторов: сколько раз ОДНО блюдо может встретиться во всём плане
+   *  (undefined = без ограничения — работает только мягкий штраф за повторы из
+   *  ≤3 предыдущих дней). Если для слота все кандидаты на капе, кап для этого слота
+   *  смягчается, а в warning добавляется «Повторы превышены…» — план обязан собраться. */
+  maxRepeats?: number
 }
 
 export type RecipeRating = 'like' | 'dislike'
@@ -350,6 +358,9 @@ function blockersFor(
  * отдельно (дни независимы по КБЖУ) 2000 итераций случайных замен одного слота,
  * принимаем при улучшении дневного скора (КБЖУ + бюджет дня + штраф за повтор
  * рецепта из ≤3 предыдущих дней). 8 рестартов с разными потоками ГПСЧ.
+ * maxRepeats (PLAN5.md §В.1): жёсткий глобальный кап повторов одного блюда —
+ * жадный выбор пропускает рецепты на капе, замены в локальном поиске отклоняются;
+ * когда все кандидаты слота на капе, кап для слота смягчается + warning.
  * Воспроизводимо по seed.
  */
 export function generatePlan(req: PlanRequest): PlanResult {
@@ -381,15 +392,30 @@ export function generatePlan(req: PlanRequest): PlanResult {
   const MAX_ITER_PER_DAY = 2000
   let best: PlanItem[] = []
   let bestScore = Infinity
+  // слоты, где жёсткий кап пришлось смягчить (все кандидаты уже на капе)
+  const repeatedExhausted = new Set<number>()
 
   for (let restart = 0; restart < RESTARTS; restart++) {
     const rand = mulberry32((req.seed ?? 1) + restart * 7919)
     const items: PlanItem[] = []
+    // глобальный счётчик использований рецепта (на весь план, обновляется при принятой замене)
+    const usage = new Map<string, number>()
+    const countOf = (id: string) => usage.get(id) ?? 0
     for (let day = 0; day < req.days; day++) {
       slots.forEach((_, slotIdx) => {
-        // жадный рандомизированный: взвешенный выбор из кандидатов слота (like = ×3)
+        // жадный рандомизированный: взвешенный выбор из кандидатов слота (like = ×3).
+        // С капом повторов: рецепты на капе из пула исключаются; все на капе → кап
+        // для этого слота смягчается (деградация, warning в конце)
         const pool = candidatesBySlot[slotIdx]
-        const recipe = pickWeighted(pool, req.recipeRatings, rand)
+        const belowCap =
+          req.maxRepeats === undefined ? pool : pool.filter((r) => countOf(r.id) < req.maxRepeats!)
+        let chosen = belowCap
+        if (belowCap.length === 0) {
+          repeatedExhausted.add(slotIdx)
+          chosen = pool
+        }
+        const recipe = pickWeighted(chosen, req.recipeRatings, rand)
+        usage.set(recipe.id, countOf(recipe.id) + 1)
         items.push({ day, slot: slotIdx, recipe, servings: 1 })
       })
     }
@@ -431,10 +457,25 @@ export function generatePlan(req: PlanRequest): PlanResult {
         const target = items.find((it) => it.day === day && it.slot === slotIdx)
         if (!target) continue
         if (target.recipe.id === newRecipe.id && target.servings === newServings) continue
+        // кап повторов: счётчик нового рецепта без целевого слота; если новый рецепт
+        // на капе — замена отклоняется, ЕСЛИ только для слота не на капе ВСЕ кандидаты
+        // (тогда кап для этого слота смягчается — берём любой, иначе план не собрался бы)
+        if (req.maxRepeats !== undefined) {
+          const cap = req.maxRepeats
+          const usageExcl = (id: string) => countOf(id) - (target.recipe.id === id ? 1 : 0)
+          if (usageExcl(newRecipe.id) >= cap && pool.every((r) => usageExcl(r.id) >= cap)) {
+            repeatedExhausted.add(slotIdx)
+          } else if (usageExcl(newRecipe.id) >= cap) {
+            continue
+          }
+        }
         const prevRecipe = target.recipe
         const prevServings = target.servings
         target.recipe = newRecipe
         target.servings = newServings
+        // счётчик глобальный по всему плану — обновляем при принятой замене
+        usage.set(prevRecipe.id, countOf(prevRecipe.id) - 1)
+        usage.set(newRecipe.id, countOf(newRecipe.id) + 1)
 
         const newScore = dayScore()
         if (newScore < curScore) {
@@ -442,6 +483,8 @@ export function generatePlan(req: PlanRequest): PlanResult {
         } else {
           target.recipe = prevRecipe
           target.servings = prevServings
+          usage.set(prevRecipe.id, countOf(prevRecipe.id) + 1)
+          usage.set(newRecipe.id, countOf(newRecipe.id) - 1)
         }
       }
     }
@@ -453,10 +496,15 @@ export function generatePlan(req: PlanRequest): PlanResult {
     }
   }
 
-  let warning: string | undefined
-  if (bestScore >= 0.5 * req.days) {
-    warning = 'Не удалось идеально попасть в цели КБЖУ — показан лучший найденный вариант.'
+  // предупреждения: деградация капа повторов + неидеальный КБЖУ (могут быть вместе)
+  const warningParts: string[] = []
+  if (repeatedExhausted.size > 0) {
+    warningParts.push('Повторы превышены: не хватает уникальных рецептов.')
   }
+  if (bestScore >= 0.5 * req.days) {
+    warningParts.push('Не удалось идеально попасть в цели КБЖУ — показан лучший найденный вариант.')
+  }
+  const warning = warningParts.length > 0 ? warningParts.join(' ') : undefined
   // Люди: оптимизация была «на человека» (servings 1|2, бюджеты ₽/день на человека),
   // в финале порции масштабируются — buildShoppingList/buildIngredientNeeds едут автоматически
   const people = req.people ?? 1

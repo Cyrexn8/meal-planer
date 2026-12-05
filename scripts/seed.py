@@ -18,8 +18,13 @@ import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
 from compute_recipe_kbju import compute_recipe_kbju, load_seed
+
+# Папка фото блюд (PLAN5.md §Б.1): файлы кладёт кураторская сессия.
+# Есть файл frontend/public/recipes/<slug>.jpg → в БД пишется '/recipes/<slug>.jpg'.
+PUBLIC_RECIPES_DIR = Path(__file__).resolve().parent.parent / "frontend" / "public" / "recipes"
 
 BATCH = 200  # строк на запрос (совет из §5.1)
 STORES = [
@@ -133,28 +138,41 @@ def main() -> int:
     upsert("ingredients", ing_rows, "slug", base_url, service_key)
     log(f"ingredients: upsert {len(ing_rows)} строк")
 
-    # 3. recipes (КБЖУ считает compute_recipe_kbju.py) + recipe_ingredients (delete+insert)
+    # 3. recipes (КБЖУ считает compute_recipe_kbju.py) + recipe_ingredients (delete+insert).
+    # image_url: колонка есть в БД после миграции 007; ключ пишется ВСЕМ строкам
+    # (с фото — путь, без — null): PostgREST требует одинаковый набор ключей в массиве upsert.
     recipe_rows = []
     ri_by_slug: dict[str, list[dict]] = {}
+    photos_found = 0
     for recipe in recipes:
         kbju = compute_recipe_kbju(recipe, ingredients_by_slug)
-        recipe_rows.append(
-            {
-                "slug": recipe["slug"],
-                "title": recipe["title"],
-                "meal_types": recipe["meal_types"],
-                "equipment": recipe.get("equipment", []),
-                "servings": recipe["servings"],
-                "minutes": recipe.get("minutes"),
-                "kcal": kbju["kcal"],
-                "protein": kbju["protein"],
-                "fat": kbju["fat"],
-                "carbs": kbju["carbs"],
-                "steps": recipe["steps"],
-                "is_public": True,
-            }
-        )
+        photo_path = PUBLIC_RECIPES_DIR / f"{recipe['slug']}.jpg"
+        has_photo = photo_path.is_file()
+        if has_photo:
+            photos_found += 1
+        row = {
+            "slug": recipe["slug"],
+            "title": recipe["title"],
+            "meal_types": recipe["meal_types"],
+            "equipment": recipe.get("equipment", []),
+            "servings": recipe["servings"],
+            "minutes": recipe.get("minutes"),
+            "kcal": kbju["kcal"],
+            "protein": kbju["protein"],
+            "fat": kbju["fat"],
+            "carbs": kbju["carbs"],
+            "steps": recipe["steps"],
+            "is_public": True,
+            "image_url": f"/recipes/{recipe['slug']}.jpg" if has_photo else None,
+        }
+        recipe_rows.append(row)
         ri_by_slug[recipe["slug"]] = recipe["ingredients"]
+    if photos_found > 0:
+        log(
+            f"photos: найдено файлов {photos_found}/{len(recipes)} — image_url проставлен только им"
+        )
+    else:
+        log("photos: файлов нет — все рецепты идут с image_url = null (эмодзи-фолбэк)")
     upsert("recipes", recipe_rows, "slug", base_url, service_key)
     log(f"recipes: upsert {len(recipe_rows)} строк")
 

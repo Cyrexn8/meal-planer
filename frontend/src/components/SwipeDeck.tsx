@@ -30,6 +30,11 @@ interface SwipeDeckProps {
    *  правый свайп закрывает слот и перепрыгивает на новый слот — задняя
    *  карточка обещала бы «следующую», которой не будет) */
   showBehind?: boolean
+  /** масштаб порций карточки внутри плана (PLAN5.md §В.3): PlanView передаёт scale
+   *  только для ТЕКУЩЕГО рецепта слота (index 0), альтернативы — «как в книге» */
+  scaleFor?: (recipe: Recipe, index: number) => { perRecipeServings: number; totalServings: number } | undefined
+  /** человек в плане — для подписи порций при scale */
+  people?: number
 }
 
 const FLY_THRESHOLD = 110 // px
@@ -47,6 +52,8 @@ export default function SwipeDeck({
   undo,
   resetSignal = 0,
   showBehind = true,
+  scaleFor,
+  people = 1,
 }: SwipeDeckProps) {
   const top = recipes[0]
   const next = recipes[1]
@@ -182,6 +189,8 @@ export default function SwipeDeck({
               amounts={amountsByRecipe[next.id] ?? {}}
               ingredientNames={ingredientNames}
               variant="deck"
+              scale={scaleFor?.(next, 1)}
+              people={people}
             />
           </div>
         )}
@@ -201,6 +210,8 @@ export default function SwipeDeck({
             amounts={amountsByRecipe[top.id] ?? {}}
             ingredientNames={ingredientNames}
             variant="deck"
+            scale={scaleFor?.(top, 0)}
+            people={people}
           />
         </div>
       </div>
