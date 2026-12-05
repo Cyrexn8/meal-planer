@@ -1,0 +1,370 @@
+// Сбор данных из Supabase для планировщика и сохранение плана (PLAN.md §7, §8; PLAN2.md §3).
+// Магазин — опция: storeSlug === null = режим «без магазина» (только меню + граммовки, без цен).
+import { supabase } from './supabase'
+import {
+  buildIngredientNeeds,
+  buildShoppingList,
+  generatePlan,
+  slotsFor,
+  type MealType,
+  type PlanItem,
+  type PlanShoppingProduct,
+  type Recipe,
+  type RecipeRating,
+} from './planner'
+import { dietExcludedIngredientIds, type DietType } from './diet'
+import type { Targets } from './nutrition'
+
+export type StoreSlug = 'lenta' | 'vkusvill'
+
+export interface IngredientRow {
+  id: string
+  slug: string
+  name: string
+  category: string
+}
+
+export interface MatchedProduct extends PlanShoppingProduct {}
+
+export interface StoreData {
+  storeId: string
+  ingredientById: Record<string, IngredientRow>
+  /** ingredientId → цена лучшего матча за 100 г */
+  pricePer100g: Record<string, number | undefined>
+  /** ingredientId → доступность (score>=0.5 + available) */
+  available: Record<string, boolean>
+  /** ingredientId → все матчи score>=0.5 (для списка покупок) */
+  matchedProducts: Record<string, MatchedProduct[]>
+  /** ingredientId → имя лучшего товара (для UI) */
+  bestProductName: Record<string, string>
+}
+
+export interface RecipeBundle {
+  recipes: Recipe[]
+  /** recipeId → ingredientId → amount_g */
+  recipeIngredients: Record<string, Record<string, number>>
+  recipeServings: Record<string, number>
+}
+
+export async function fetchRecipes(): Promise<RecipeBundle> {
+  const { data: recipes, error } = await supabase
+    .from('recipes')
+    .select('id,slug,title,meal_types,servings,minutes,kcal,protein,fat,carbs,steps,equipment')
+    .eq('is_public', true)
+  if (error) throw error
+  const { data: links, error: err2 } = await supabase
+    .from('recipe_ingredients')
+    .select('recipe_id,ingredient_id,amount_g')
+  if (err2) throw err2
+
+  const recipeIngredients: Record<string, Record<string, number>> = {}
+  const recipeServings: Record<string, number> = {}
+  for (const r of recipes ?? []) {
+    recipeServings[r.id] = r.servings ?? 1
+  }
+  for (const l of links ?? []) {
+    const m = (recipeIngredients[l.recipe_id] ??= {})
+    m[l.ingredient_id] = Number(l.amount_g)
+  }
+  return {
+    recipes: (recipes ?? []).map((r) => ({ ...r, equipment: r.equipment ?? [] })) as Recipe[],
+    recipeIngredients,
+    recipeServings,
+  }
+}
+
+export async function fetchStoreData(slug: StoreSlug): Promise<StoreData> {
+  const { data: stores, error } = await supabase
+    .from('stores')
+    .select('id')
+    .eq('slug', slug)
+    .limit(1)
+  if (error) throw error
+  const storeId = stores?.[0]?.id
+  if (!storeId) throw new Error(`Магазин ${slug} не найден в базе`)
+
+  const { data: ingredients, error: e1 } = await supabase
+    .from('ingredients')
+    .select('id,slug,name,category')
+  if (e1) throw e1
+
+  const { data: products, error: e2 } = await supabase
+    .from('products')
+    .select('id,name,price,weight_g,unit,url,image_url,available')
+    .eq('store_id', storeId)
+  if (e2) throw e2
+
+  const { data: links, error: e3 } = await supabase
+    .from('ingredient_products')
+    .select('ingredient_id,product_id,score')
+    .gte('score', 0.5)
+  if (e3) throw e3
+
+  const productById = new Map<string, (typeof products)[number]>()
+  for (const p of products ?? []) productById.set(p.id, p)
+
+  const ingredientById: Record<string, IngredientRow> = {}
+  for (const ing of ingredients ?? []) ingredientById[ing.id] = ing as IngredientRow
+
+  const matchedProducts: Record<string, MatchedProduct[]> = {}
+  for (const l of links ?? []) {
+    const p = productById.get(l.product_id)
+    if (!p || !p.available) continue
+    ;(matchedProducts[l.ingredient_id] ??= []).push({
+      id: p.id,
+      name: p.name,
+      price: Number(p.price),
+      weight_g: p.weight_g === null ? null : Number(p.weight_g),
+      unit: p.unit,
+      url: p.url,
+      image_url: p.image_url,
+      available: p.available,
+      score: Number(l.score),
+    })
+  }
+
+  const pricePer100g: Record<string, number | undefined> = {}
+  const available: Record<string, boolean> = {}
+  const bestProductName: Record<string, string> = {}
+  for (const [ingId, matches] of Object.entries(matchedProducts)) {
+    const withWeight = matches.filter((m) => m.weight_g && m.weight_g > 0)
+    const best = withWeight.sort((a, b) => a.price / (a.weight_g ?? 1) - b.price / (b.weight_g ?? 1))[0]
+    if (best) {
+      pricePer100g[ingId] = (best.price / (best.weight_g ?? 1)) * 100
+      available[ingId] = true
+      bestProductName[ingId] = best.name
+    }
+  }
+  for (const ing of ingredients ?? []) {
+    available[ing.id] ??= false
+  }
+
+  return { storeId, ingredientById, pricePer100g, available, matchedProducts, bestProductName }
+}
+
+export interface GenerateOptions {
+  /** slug магазина; null = режим «без магазина» (fetchStoreData не вызывается, бюджет не передаётся) */
+  storeSlug: StoreSlug | null
+  days: number
+  mealsPerDay: 3 | 4 | 5
+  /** Тип питания — автоматические исключения поверх excludedIngredientIds (default 'omnivore') */
+  dietType?: DietType
+  /** Человек в плане: порции ×N на выходе, оптимизация и цели — на человека (default 1) */
+  people?: number
+  /** Порядок приёмов пищи; undefined → mealsPerDay (легаси-поведение 3/4/5) */
+  slots?: MealType[]
+  /** Инвентарь пользователя из profiles.equipment; undefined/[] = фильтр по инвентарю
+   *  не применяется (легаси-пользователи и «снял всё») */
+  equipment?: string[]
+  targets: Targets
+  budgetPerDay?: number
+  excludedIngredientIds: string[]
+  seed?: number
+}
+
+export interface GeneratedPlan {
+  items: PlanItem[]
+  warning?: string
+  recipes: RecipeBundle
+  storeData: StoreData | null
+}
+
+// ==== Оценки рецептов (свайпы) — RLS сам ограничивает строки текущим пользователем ====
+
+/** recipeId → оценка текущего пользователя. */
+export async function fetchRecipeRatings(): Promise<Record<string, RecipeRating>> {
+  const { data, error } = await supabase.from('recipe_ratings').select('recipe_id,rating')
+  if (error) throw error
+  const out: Record<string, RecipeRating> = {}
+  for (const row of data ?? []) out[row.recipe_id as string] = row.rating as RecipeRating
+  return out
+}
+
+/** Сохранить/перезаписать оценку (свайп в ленте или кнопка в каталоге). */
+export async function saveRecipeRating(recipeId: string, rating: RecipeRating): Promise<void> {
+  const { data } = await supabase.auth.getSession()
+  const userId = data.session?.user.id
+  if (!userId) throw new Error('Нет активной сессии — оценка не сохранена')
+  const { error } = await supabase
+    .from('recipe_ratings')
+    .upsert(
+      { user_id: userId, recipe_id: recipeId, rating },
+      { onConflict: 'user_id,recipe_id' },
+    )
+  if (error) throw error
+}
+
+/** Убрать оценку («отменить» в ленте / повторное нажатие в каталоге). */
+export async function deleteRecipeRating(recipeId: string): Promise<void> {
+  const { error } = await supabase.from('recipe_ratings').delete().eq('recipe_id', recipeId)
+  if (error) throw error
+}
+
+/** ingredientId → название (в режиме без магазина storeData недоступен — имена нужны
+ *  для понятных сообщений планировщика о блокерах). */
+export async function fetchIngredientNames(): Promise<Record<string, string>> {
+  const { data, error } = await supabase.from('ingredients').select('id,name')
+  if (error) throw error
+  return Object.fromEntries((data ?? []).map((i) => [i.id, i.name]))
+}
+
+/** Все ингредиенты (id,slug,name,category) — для diet-исключений в storeless-режиме
+ *  (в store-режиме берутся из storeData.ingredientById, второй fetch не делается). */
+export async function fetchAllIngredients(): Promise<IngredientRow[]> {
+  const { data, error } = await supabase.from('ingredients').select('id,slug,name,category')
+  if (error) throw error
+  return (data ?? []) as IngredientRow[]
+}
+
+/** Генерация плана локально (без записи в БД) — для предпросмотра и сохранения.
+ *  Оценки рецептов подтягиваются здесь всегда: страницам не нужно об этом думать. */
+export async function generatePlanLocal(opts: GenerateOptions): Promise<GeneratedPlan> {
+  const [recipesBundle, storeData] = await Promise.all([
+    fetchRecipes(),
+    opts.storeSlug === null ? Promise.resolve(null) : fetchStoreData(opts.storeSlug),
+  ])
+  const ingredientNames =
+    storeData !== null
+      ? Object.fromEntries(Object.entries(storeData.ingredientById).map(([id, ing]) => [id, ing.name]))
+      : await fetchIngredientNames()
+  // diet-исключения поверх ручных: в store-режиме ингредиенты уже есть в storeData,
+  // второй fetch не нужен
+  const allIngredients = storeData !== null
+    ? Object.values(storeData.ingredientById)
+    : await fetchAllIngredients()
+  const excludedIngredientIds = [
+    ...new Set([...opts.excludedIngredientIds, ...dietExcludedIngredientIds(allIngredients, opts.dietType ?? 'omnivore')]),
+  ]
+  // без магазина карты цен/доступности не передаются (undefined) — планировщик сам
+  // переключается в storeless: не фильтрует по доступности и не считает цены/бюджет
+  const result = generatePlan({
+    recipes: recipesBundle.recipes,
+    ingredientPricePer100g: storeData?.pricePer100g,
+    ingredientAvailable: storeData?.available,
+    excludedIngredientIds,
+    recipeIngredients: recipesBundle.recipeIngredients,
+    recipeServings: recipesBundle.recipeServings,
+    days: opts.days,
+    mealsPerDay: opts.mealsPerDay,
+    slots: opts.slots,
+    people: opts.people,
+    // инвентарь пользователя: []/undefined планировщик трактует как «фильтр выключен»
+    equipment: opts.equipment,
+    targets: opts.targets,
+    // бюджет имеет смысл только с ценами; без магазина планировщик его игнорирует
+    budgetPerDay: storeData === null ? undefined : opts.budgetPerDay,
+    seed: opts.seed,
+    ingredientNames,
+    // нет таблицы оценок (миграция 003 ещё не применена) → работаем без них,
+    // а не валим генерацию любого плана; о миграции громко говорит страница «Лента»
+    recipeRatings: await fetchRecipeRatings().catch(() => ({})),
+  })
+  return {
+    items: result.items,
+    warning: result.warning,
+    recipes: recipesBundle,
+    storeData,
+  }
+}
+
+/** Сохранение: plan + plan_items + shopping_list_items → id плана.
+ *  Без магазина: store_id = null, в списке покупок только граммовки по ингредиентам
+ *  (product_id/qty/price_total = null — после миграции 003 колонки nullable). */
+export async function savePlan(userId: string, opts: GenerateOptions, plan: GeneratedPlan): Promise<string> {
+  // plan_slots фиксируем в БД; meals_per_day — длина слотов (синхронно, легаси-планы
+  // без plan_slots фронт восстанавливает через slotsFor(meals_per_day))
+  const slots = opts.slots ?? slotsFor(opts.mealsPerDay)
+  const { data: planRow, error } = await supabase
+    .from('plans')
+    .insert({
+      user_id: userId,
+      title: `План на ${opts.days} дн.`,
+      start_date: new Date().toISOString().slice(0, 10),
+      days: opts.days,
+      meals_per_day: slots.length,
+      people: opts.people ?? 1,
+      plan_slots: slots,
+      store_id: plan.storeData?.storeId ?? null,
+      targets: { ...opts.targets, budget: opts.budgetPerDay ?? null },
+    })
+    .select('id')
+    .single()
+  if (error) throw error
+  const planId = planRow.id as string
+
+  if (plan.items.length > 0) {
+    const { error: e2 } = await supabase.from('plan_items').insert(
+      plan.items.map((it) => ({
+        plan_id: planId,
+        day: it.day,
+        slot: it.slot,
+        recipe_id: it.recipe.id,
+        servings: it.servings,
+      })),
+    )
+    if (e2) throw e2
+  }
+
+  if (plan.storeData === null) {
+    // режим без магазина: только need_g по ингредиентам, без товаров/цен
+    const needs = buildIngredientNeeds(plan.items, {
+      recipeIngredients: plan.recipes.recipeIngredients,
+      recipeServings: plan.recipes.recipeServings,
+    })
+    const rows = [...needs.entries()].map(([ingredientId, needG]) => ({
+      plan_id: planId,
+      ingredient_id: ingredientId,
+      need_g: Number(needG.toFixed(2)),
+      product_id: null,
+      qty: null,
+      price_total: null,
+    }))
+    if (rows.length > 0) {
+      const { error: e3 } = await supabase.from('shopping_list_items').insert(rows)
+      if (e3) throw e3
+    }
+    return planId
+  }
+
+  const shopping = buildShoppingList(
+    plan.items,
+    {
+      recipes: plan.recipes.recipes,
+      ingredientPricePer100g: plan.storeData.pricePer100g,
+      ingredientAvailable: plan.storeData.available,
+      excludedIngredientIds: opts.excludedIngredientIds,
+      recipeIngredients: plan.recipes.recipeIngredients,
+      recipeServings: plan.recipes.recipeServings,
+      days: opts.days,
+      mealsPerDay: opts.mealsPerDay,
+      targets: opts.targets,
+      // штучные товары: граммовка на 1 шт (яйцо С1 ~55 г) для корректного qty
+      ingredientGramsPerPiece: { yaitsa: 55 },
+      ingredientNames: Object.fromEntries(
+        Object.entries(plan.storeData.ingredientById).map(([id, ing]) => [id, ing.name]),
+      ),
+    },
+    plan.storeData.matchedProducts,
+  )
+  if (shopping.length > 0) {
+    const { error: e3 } = await supabase.from('shopping_list_items').insert(
+      shopping.map((s) => ({
+        plan_id: planId,
+        ingredient_id: s.ingredientId,
+        product_id: s.product.id,
+        need_g: Number(s.needG.toFixed(2)),
+        qty: s.qty,
+        price_total: Number(s.priceTotal.toFixed(2)),
+      })),
+    )
+    if (e3) throw e3
+  }
+  return planId
+}
+
+export const MEAL_TYPE_LABELS: Record<MealType, string> = {
+  breakfast: 'Завтрак',
+  lunch: 'Обед',
+  dinner: 'Ужин',
+  snack: 'Перекус',
+}

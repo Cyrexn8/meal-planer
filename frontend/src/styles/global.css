@@ -1,0 +1,955 @@
+/* Единый глобальный CSS — редизайн «свежий светлый» (PLAN2.md §8).
+   Белое + изумрудный акцент, чипы КБЖУ с цветовым кодированием, прогресс-бары,
+   Manrope. Mobile-first, без UI-библиотек. */
+
+:root {
+  --bg: #f6f8f6;
+  --surface: #ffffff;
+  --surface-2: #eef4f0;
+  --text: #1a2b23;
+  --text-muted: #64748b;
+  --primary: #10b981;
+  --primary-dark: #059669;
+  --primary-contrast: #fff;
+  --danger: #ef4444;
+  --kcal: #f59e0b;
+  --protein: #3b82f6;
+  --fat: #f43f5e;
+  --carbs: #14b8a6;
+  --border: #e2e8f0;
+  --radius: 16px;
+  --radius-sm: 10px;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 4px 12px rgba(16, 24, 40, 0.06);
+  --shadow-lg: 0 10px 30px rgba(16, 24, 40, 0.12);
+  --font: 'Manrope', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  /* совместимость со старыми страницами (вар --ok использовался до редизайна) */
+  --ok: var(--primary-dark);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.5;
+  /* улетающая свайп-карточка не должна создавать горизонтальный скролл;
+     clip (не hidden) — чтобы не ломать position: sticky у хедера */
+  overflow-x: clip;
+}
+
+::selection {
+  background: rgba(16, 185, 129, 0.22);
+}
+
+/* ==== Хедер: sticky, «стекло», навигация пилюлями ==== */
+
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.app-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+  font-size: 1.05rem;
+  color: var(--text);
+  text-decoration: none;
+  letter-spacing: -0.01em;
+}
+
+.logo-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18);
+  flex-shrink: 0;
+}
+
+.app-header nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.app-header nav a {
+  color: var(--text-muted);
+  text-decoration: none;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 0.95rem;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.app-header nav a:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.app-header nav a.active {
+  background: var(--primary);
+  color: var(--primary-contrast);
+}
+
+/* ==== Каркас страницы и карточки ==== */
+
+main.page {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 20px;
+  margin-bottom: 16px;
+}
+
+h1 {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin: 0 0 8px;
+}
+
+h2 {
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  margin: 18px 0 8px;
+}
+
+/* без верхнего отступа только заголовок в самом верху карточки;
+   секционные h2 внутри карточки (профиль и т.п.) получают стандартные 18px */
+.card > h1:first-child,
+.card > h2:first-child {
+  margin-top: 0;
+}
+
+/* ==== Чипы и бейджи ==== */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.chip-kcal {
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--kcal);
+}
+
+.chip-protein {
+  background: rgba(59, 130, 246, 0.12);
+  color: var(--protein);
+}
+
+.chip-fat {
+  background: rgba(244, 63, 94, 0.12);
+  color: var(--fat);
+}
+
+.chip-carbs {
+  background: rgba(20, 184, 166, 0.12);
+  color: var(--carbs);
+}
+
+/* тип приёма пищи — нейтральный бейдж */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+.badge.badge-active {
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--primary-dark);
+}
+
+/* ==== Кнопки ==== */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--primary);
+  color: var(--primary-contrast);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 9px 18px;
+  font: inherit;
+  font-weight: 700;
+  font-size: 0.95rem;
+  cursor: pointer;
+  text-decoration: none;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow);
+  background: var(--primary-dark);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* прозрачная с бордером; .secondary — прежнее имя того же стиля */
+.btn.ghost,
+.btn.secondary {
+  background: transparent;
+  color: var(--primary-dark);
+  border: 1px solid var(--primary);
+}
+
+.btn.ghost:hover:not(:disabled),
+.btn.secondary:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.08);
+  box-shadow: none;
+}
+
+.btn.danger {
+  background: var(--danger);
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: #dc2626;
+}
+
+.btn.small {
+  padding: 4px 12px;
+  font-size: 0.85rem;
+  border-radius: 8px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary-dark);
+  outline-offset: 2px;
+}
+
+/* ==== Формы ==== */
+
+label {
+  display: block;
+  margin: 12px 0 4px;
+  color: var(--text-muted);
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+input,
+select {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+input:focus,
+select:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+
+input[type='range'],
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--primary);
+}
+
+input[type='range'] {
+  padding: 0;
+  height: 28px;
+  border: none;
+  box-shadow: none;
+}
+
+input[type='range']:focus {
+  box-shadow: none;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  width: auto;
+}
+
+/* выбор магазина — radio-pills: стилизованная метка, checked = заливка */
+.radio-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.radio-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 700;
+  font-size: 0.92rem;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.radio-pill:hover {
+  border-color: var(--primary);
+}
+
+.radio-pill input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  width: 0;
+  height: 0;
+}
+
+.radio-pill:has(input:checked) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-contrast);
+}
+
+.radio-pill:has(input:focus-visible) {
+  outline: 2px solid var(--primary-dark);
+  outline-offset: 2px;
+}
+
+/* Карточки типа питания (онбординг шаг 1, профиль, PLAN3.md §5–6):
+   многострочные — прямоугольный радиус вместо stadium, подсказка наследует
+   цвет пилюли (на зелёной — светлый) через opacity, а не свой серый .muted */
+.diet-card {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 12px 14px;
+  border-radius: 16px;
+}
+
+.diet-card .diet-hint {
+  font-weight: 400;
+  font-size: 0.88rem;
+  opacity: 0.8;
+}
+
+/* Карточки кухонного инвентаря (PLAN4.md §5.1): EquipmentPicker в онбординге и
+   профиле — сетка пилюль «эмодзи + название», та же механика checked, что у .radio-pill */
+.equipment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.equipment-card {
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 10px;
+  border-radius: 16px;
+  text-align: center;
+}
+
+/* ==== Таблицы (регресс: старые страницы до фазы 7) ==== */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* ==== Прогресс-бары дня к целям КБЖУ ==== */
+
+.progress-row {
+  display: grid;
+  grid-template-columns: 74px 1fr 88px;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0;
+  font-size: 0.85rem;
+}
+
+.progress-label {
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.progress-value {
+  color: var(--text-muted);
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.35s ease;
+}
+
+/* вне коридора 85–115% — янтарное предупреждение */
+.progress-bar.warn {
+  background: var(--kcal);
+}
+
+/* ==== Карточка дня: приёмы — строки ==== */
+
+.meal-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.meal-row:first-of-type {
+  border-top: none;
+}
+
+.meal-emoji {
+  font-size: 1.4rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.meal-main {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.meal-title {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.meal-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+/* сетка дней плана: mobile — колонка, ≥720px — 2 колонки */
+.plans-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+/* ==== Список планов — карточки-строки ==== */
+
+.plan-row-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  margin-bottom: 12px;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.plan-row-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-lg);
+}
+
+.plan-row-title {
+  flex: 1 1 200px;
+  font-weight: 800;
+  font-size: 1.02rem;
+}
+
+.plan-row-links {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.plan-row-links a {
+  color: var(--primary-dark);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.plan-row-links a:hover {
+  text-decoration: underline;
+}
+
+/* ==== Список покупок — строки-карточки с кастомным чекбоксом ==== */
+
+.shop-group {
+  margin-bottom: 18px;
+}
+
+.shop-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin-bottom: 8px;
+  transition: opacity 0.15s ease;
+}
+
+.shop-row input[type='checkbox'] {
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 2px 0 0;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.shop-row.checked {
+  opacity: 0.55;
+}
+
+.shop-row.checked .shop-name {
+  text-decoration: line-through;
+}
+
+.shop-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.shop-name {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.shop-sub {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  margin-top: 2px;
+}
+
+.shop-right {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+/* ==== Свайп-лента ==== */
+
+.swipe-deck {
+  position: relative;
+  width: 100%;
+  height: 540px;
+  max-width: 420px;
+  margin: 0 auto 16px;
+}
+
+.swipe-card {
+  position: absolute;
+  inset: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  box-shadow: var(--shadow-lg);
+  padding: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  will-change: transform;
+  user-select: none;
+  touch-action: none;
+  /* скроллбар не должен менять ширину карточки при смене контента:
+     резервируем место под него всегда и не отрисовываем полосу */
+  scrollbar-gutter: stable;
+  scrollbar-width: none;
+}
+
+.swipe-card::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+/* следующая карточка под верхней (чисто визуальная — жесты ловит только верхняя) */
+.swipe-card.behind {
+  transform: scale(0.96) translateY(14px);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+.swipe-card.no-transition {
+  transition: none !important;
+}
+
+.swipe-card.transition-back {
+  transition: transform 0.25s ease;
+}
+
+.swipe-card.transition-fly {
+  transition: transform 0.3s ease-in, opacity 0.3s ease-in;
+}
+
+/* штампы «Нравится ♥» / «Не это ✗» — крупные повёрнутые надписи */
+.swipe-stamp {
+  position: absolute;
+  top: 22px;
+  z-index: 5;
+  padding: 8px 18px;
+  border: 3px solid;
+  border-radius: 12px;
+  font-size: 1.5rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  background: rgba(255, 255, 255, 0.85);
+  opacity: 0; /* включается инлайн по мере наклона */
+  pointer-events: none;
+}
+
+.stamp-like {
+  left: 18px;
+  color: var(--primary-dark);
+  border-color: var(--primary-dark);
+  transform: rotate(-12deg);
+}
+
+.stamp-dislike {
+  right: 18px;
+  color: var(--danger);
+  border-color: var(--danger);
+  transform: rotate(12deg);
+}
+
+/* кнопки ♥ / ✗ / ↩ под колодой */
+.swipe-actions {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  margin: 0 auto;
+}
+
+.swipe-btn {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 1.5rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.swipe-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-lg);
+}
+
+.swipe-btn:active {
+  transform: scale(0.94);
+}
+
+.swipe-btn.like {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: var(--primary);
+}
+
+.swipe-btn.dislike {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: var(--danger);
+}
+
+/* эмодзи-блок карточки на мягком градиенте */
+.recipe-emoji-block {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 4rem;
+  line-height: 1;
+  height: 130px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(20, 184, 166, 0.1) 55%, rgba(245, 158, 11, 0.1));
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+/* счётчики ленты: «N из M · ♥ X · ✗ Z» */
+.swipe-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+/* ==== Карточка рецепта (RecipeCardView, лента + каталог) ==== */
+
+.recipe-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.recipe-card .recipe-emoji-block {
+  height: 96px;
+  font-size: 3rem;
+  margin-bottom: 0;
+}
+
+.recipe-card-title {
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.recipe-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.recipe-ings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.recipe-ings li {
+  padding: 2px 0;
+  border-top: 1px dashed var(--border);
+}
+
+.recipe-ings li:first-child {
+  border-top: none;
+}
+
+.recipe-steps {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 0.92rem;
+  color: var(--text);
+}
+
+.recipe-steps li {
+  margin: 4px 0;
+}
+
+.recipe-card-rating {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+/* ==== Каталог /recipes: поиск, чип-фильтр, сетка ==== */
+
+.cards-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+.filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.filter-chip {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font: inherit;
+  font-weight: 700;
+  font-size: 0.88rem;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.filter-chip:hover {
+  border-color: var(--primary);
+  color: var(--text);
+}
+
+.filter-chip.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-contrast);
+}
+
+/* ==== Мелочи ==== */
+
+.muted {
+  color: var(--text-muted);
+}
+
+.error-text {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.success-text {
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+
+.divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+
+/* ==== Mobile-first: планшет и шире ==== */
+
+@media (min-width: 720px) {
+  main.page {
+    padding: 24px;
+  }
+
+  .plans-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .cards-grid {
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  }
+
+  h1 {
+    font-size: 28px;
+  }
+}
+
+/* ==== Доступность: убрать анимации по prefers-reduced-motion ==== */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ==== Оверлей «Заменить» / «Проверить свайпом» (PLAN3.md §8) ==== */
+
+.picker-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 18, 26, 0.6);
+  backdrop-filter: blur(3px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 60;
+}
+
+.picker-head {
+  width: 100%;
+  max-width: 480px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: #fff;
+  margin-bottom: 10px;
+}
+
+.picker-head .btn.ghost {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.5);
+}
