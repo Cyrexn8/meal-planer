@@ -141,6 +141,115 @@ export async function fetchStoreData(slug: StoreSlug): Promise<StoreData> {
 
   return { storeId, ingredientById, pricePer100g, available, matchedProducts, bestProductName }
 }
+// Граммовка на 1 шт для штучных товаров (яйцо С1 ≈ 55 г) — общая для сохранения
+// плана и пересчёта списка, чтобы оба пути считали qty одинаково
+const INGREDIENT_GRAMS_PER_PIECE: Record<string, number> = { yaitsa: 55 }
+
+// Данные магазина кэшируем на сессию: пересчёт списка покупок после каждой замены
+// блюда иначе заново тянул бы ~1.5 тыс. товаров
+const storeDataCache = new Map<StoreSlug, Promise<StoreData>>()
+
+function fetchStoreDataCached(slug: StoreSlug): Promise<StoreData> {
+  const cached = storeDataCache.get(slug)
+  if (cached) return cached
+  const pending = fetchStoreData(slug).catch((e) => {
+    storeDataCache.delete(slug) // ошибку не кэшируем — следующая попытка сходит в БД
+    throw e
+  })
+  storeDataCache.set(slug, pending)
+  return pending
+}
+
+type ShoppingRow = {
+  ingredient_id: string
+  product_id: string | null
+  need_g: number
+  qty: number | null
+  price_total: number | null
+}
+
+/** Строки списка покупок (без plan_id/checked): с магазином — товар и цены,
+ *  без магазина — только граммовки. Единая логика для savePlan и пересчёта. */
+function buildShoppingRows(
+  items: PlanItem[],
+  recipes: Pick<RecipeBundle, 'recipeIngredients' | 'recipeServings'>,
+  storeData: StoreData | null,
+): ShoppingRow[] {
+  if (storeData === null) {
+    const needs = buildIngredientNeeds(items, {
+      recipeIngredients: recipes.recipeIngredients,
+      recipeServings: recipes.recipeServings,
+    })
+    return [...needs.entries()].map(([ingredientId, needG]) => ({
+      ingredient_id: ingredientId,
+      product_id: null,
+      need_g: Number(needG.toFixed(2)),
+      qty: null,
+      price_total: null,
+    }))
+  }
+  const shopping = buildShoppingList(
+    items,
+    {
+      recipeIngredients: recipes.recipeIngredients,
+      recipeServings: recipes.recipeServings,
+      ingredientGramsPerPiece: INGREDIENT_GRAMS_PER_PIECE,
+    },
+    storeData.matchedProducts,
+  )
+  return shopping.map((s) => ({
+    ingredient_id: s.ingredientId,
+    product_id: s.product.id,
+    need_g: Number(s.needG.toFixed(2)),
+    qty: s.qty,
+    price_total: Number(s.priceTotal.toFixed(2)),
+  }))
+}
+
+/** Пересчёт списка покупок плана после изменения меню (замена блюда в PlanView).
+ *  Полностью заменяет строки shopping_list_items плана, сохраняя отметки «взято»
+ *  (checked) по ingredient_id. Порядок: сначала вставка новых строк, потом удаление
+ *  старых — при сбое вставки старый список остаётся целым. */
+export async function rebuildShoppingList(
+  planId: string,
+  items: PlanItem[],
+  recipes: Pick<RecipeBundle, 'recipeIngredients' | 'recipeServings'>,
+  storeSlug: StoreSlug | null,
+): Promise<void> {
+  const storeData = storeSlug === null ? null : await fetchStoreDataCached(storeSlug)
+  const rows = buildShoppingRows(items, recipes, storeData)
+
+  const { data: old, error: e1 } = await supabase
+    .from('shopping_list_items')
+    .select('id,ingredient_id,checked')
+    .eq('plan_id', planId)
+  if (e1) throw e1
+
+  const checkedByIngredient = new Map<string, boolean>()
+  for (const r of old ?? []) {
+    if (r.ingredient_id) checkedByIngredient.set(r.ingredient_id, r.checked)
+  }
+
+  const payload = rows.map((r) => ({
+    plan_id: planId,
+    ...r,
+    checked: checkedByIngredient.get(r.ingredient_id) ?? false,
+  }))
+  if (payload.length > 0) {
+    const { error: e2 } = await supabase.from('shopping_list_items').insert(payload)
+    if (e2) throw e2
+  }
+
+  const oldIds = (old ?? []).map((r) => r.id)
+  if (oldIds.length > 0) {
+    const { error: e3 } = await supabase.from('shopping_list_items').delete().in('id', oldIds)
+    if (e3) {
+      throw new Error(
+        `новые строки записаны, старые удалить не удалось (${e3.message}) — в списке покупок возможны дубли`,
+      )
+    }
+  }
+}
 
 export interface GenerateOptions {
   /** slug магазина; null = режим «без магазина» (fetchStoreData не вызывается, бюджет не передаётся) */
@@ -305,58 +414,12 @@ export async function savePlan(userId: string, opts: GenerateOptions, plan: Gene
     if (e2) throw e2
   }
 
-  if (plan.storeData === null) {
-    // режим без магазина: только need_g по ингредиентам, без товаров/цен
-    const needs = buildIngredientNeeds(plan.items, {
-      recipeIngredients: plan.recipes.recipeIngredients,
-      recipeServings: plan.recipes.recipeServings,
-    })
-    const rows = [...needs.entries()].map(([ingredientId, needG]) => ({
-      plan_id: planId,
-      ingredient_id: ingredientId,
-      need_g: Number(needG.toFixed(2)),
-      product_id: null,
-      qty: null,
-      price_total: null,
-    }))
-    if (rows.length > 0) {
-      const { error: e3 } = await supabase.from('shopping_list_items').insert(rows)
-      if (e3) throw e3
-    }
-    return planId
-  }
-
-  const shopping = buildShoppingList(
-    plan.items,
-    {
-      recipes: plan.recipes.recipes,
-      ingredientPricePer100g: plan.storeData.pricePer100g,
-      ingredientAvailable: plan.storeData.available,
-      excludedIngredientIds: opts.excludedIngredientIds,
-      recipeIngredients: plan.recipes.recipeIngredients,
-      recipeServings: plan.recipes.recipeServings,
-      days: opts.days,
-      mealsPerDay: opts.mealsPerDay,
-      targets: opts.targets,
-      // штучные товары: граммовка на 1 шт (яйцо С1 ~55 г) для корректного qty
-      ingredientGramsPerPiece: { yaitsa: 55 },
-      ingredientNames: Object.fromEntries(
-        Object.entries(plan.storeData.ingredientById).map(([id, ing]) => [id, ing.name]),
-      ),
-    },
-    plan.storeData.matchedProducts,
-  )
-  if (shopping.length > 0) {
-    const { error: e3 } = await supabase.from('shopping_list_items').insert(
-      shopping.map((s) => ({
-        plan_id: planId,
-        ingredient_id: s.ingredientId,
-        product_id: s.product.id,
-        need_g: Number(s.needG.toFixed(2)),
-        qty: s.qty,
-        price_total: Number(s.priceTotal.toFixed(2)),
-      })),
-    )
+  // список покупок: с магазином — товары и цены, без магазина — только граммовки
+  const rows = buildShoppingRows(plan.items, plan.recipes, plan.storeData)
+  if (rows.length > 0) {
+    const { error: e3 } = await supabase
+      .from('shopping_list_items')
+      .insert(rows.map((r) => ({ plan_id: planId, ...r })))
     if (e3) throw e3
   }
   return planId

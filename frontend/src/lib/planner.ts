@@ -247,7 +247,7 @@ export interface ShoppingItem {
 
 export function buildShoppingList(
   items: PlanItem[],
-  req: PlanRequest,
+  req: Pick<PlanRequest, 'recipeIngredients' | 'recipeServings' | 'ingredientGramsPerPiece'>,
   matchedProducts: Record<string, Array<PlanShoppingProduct>>,
 ): ShoppingItem[] {
   // 1. need_g по ингредиентам (общая агрегация — используется и в режиме без магазина)

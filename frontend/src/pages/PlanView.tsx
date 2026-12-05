@@ -1,11 +1,11 @@
 // Просмотр плана (PLAN.md §8; люди/свайпы PLAN3.md §8): КБЖУ и цели — на человека,
 // стоимость — на всех; «Заменить» и «Проверить свайпом» — свайп-деки в оверлее
 // (механика в SwipeDeck). Оценки recipe_ratings здесь НЕ пишутся.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { slotsFor, type MealType, type PlanItem, type Recipe } from '../lib/planner'
-import { MEAL_TYPE_LABELS, fetchIngredientNames, fetchAllIngredients, type StoreSlug } from '../lib/planData'
+import { MEAL_TYPE_LABELS, fetchIngredientNames, fetchAllIngredients, rebuildShoppingList, type StoreSlug } from '../lib/planData'
 import type { RecipeRating } from '../lib/planner'
 import { fetchRecipeRatings } from '../lib/planData'
 import { dietExcludedIngredientIds, type DietType } from '../lib/diet'
@@ -127,6 +127,14 @@ export default function PlanView() {
   // инвентарь профиля для дек: пустой массив = фильтр не применяется (легаси/«снял всё»)
   const [deckEquipment, setDeckEquipment] = useState<string[]>([])
   const [error, setError] = useState('')
+  // неблокирующее сообщение: блюдо заменено, но список покупок не пересчитался
+  const [shopNotice, setShopNotice] = useState('')
+  // актуальные позиции плана для пересчёта списка покупок: несколько замен подряд
+  // могут случиться раньше ре-рендера, и state в этом случае отставал бы
+  const itemsRef = useRef<PlanItem[]>([])
+  useEffect(() => {
+    itemsRef.current = items
+  }, [items])
 
   useEffect(() => {
     if (!id) return
@@ -273,7 +281,8 @@ export default function PlanView() {
     return [current.recipe, ...alternatives]
   }
 
-  /** Запись замены в plan_items + state. true = успех. */
+  /** Запись замены в plan_items + state + пересчёт списка покупок.
+   *  true = блюдо заменено в БД (ошибка пересчёта списка замену не отменяет). */
   async function applyReplaceAt(day: number, slot: number, recipe: Recipe): Promise<boolean> {
     if (!id) return false
     const { error: e } = await supabase
@@ -284,9 +293,21 @@ export default function PlanView() {
       setError(e.message)
       return false
     }
-    setItems((prev) =>
-      prev.map((it) => (it.day === day && it.slot === slot ? { ...it, recipe } : it)),
+    const nextItems = itemsRef.current.map((it) =>
+      it.day === day && it.slot === slot ? { ...it, recipe } : it,
     )
+    itemsRef.current = nextItems
+    setItems(nextItems)
+    // список покупок зависит от состава меню — пересчитываем целиком, сохраняя отметки «взято»
+    try {
+      await rebuildShoppingList(id, nextItems, { recipeIngredients, recipeServings }, storeSlug)
+      setShopNotice('')
+    } catch (err) {
+      // меню уже заменено в БД — сообщаем отдельно, не снося страницу
+      setShopNotice(
+        `Блюдо заменено, но список покупок не обновился: ${errMsg(err)}. Откройте «Список покупок» и обновите страницу.`,
+      )
+    }
     return true
   }
 
@@ -410,6 +431,13 @@ export default function PlanView() {
           <button className="btn ghost" onClick={() => navigate('/plan/new')}>Перегенерировать (новый план)</button>
         </p>
       </div>
+
+      {shopNotice && (
+        <div className="card">
+          <p className="error-text" style={{ marginTop: 0 }}>{shopNotice}</p>
+          <button className="btn small ghost" onClick={() => setShopNotice('')}>Понятно</button>
+        </div>
+      )}
 
       <div className="plans-grid">
         {Array.from({ length: plan.days }, (_, day) => {
