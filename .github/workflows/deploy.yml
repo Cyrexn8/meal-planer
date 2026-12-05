@@ -32,6 +32,10 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_BASE_PATH: /meal-planer/
+      # SPA на Pages: неизвестные пути GitHub отдаёт через 404.html — это копия
+      # index.html, роутер с basename разворачивает deep-link по месту
+      - run: cp dist/index.html dist/404.html
+        working-directory: frontend
       - uses: actions/upload-pages-artifact@v3
         with: { path: frontend/dist }
   deploy:

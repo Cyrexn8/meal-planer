@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { computeTargets, scaleTargetsForSlots, type Targets } from '../lib/nutrition'
 import { type MealType, type SpeedMode } from '../lib/planner'
@@ -256,7 +256,7 @@ export default function PlanNew() {
 
       {ratedCount !== null && (
         <p className="muted">
-          Оцените рецепты в <a href="/swipe">Ленте</a> — план будет точнее. Оценено: {ratedCount}
+          Оцените рецепты в <Link to="/swipe">Ленте</Link> — план будет точнее. Оценено: {ratedCount}
         </p>
       )}
 
@@ -264,7 +264,7 @@ export default function PlanNew() {
       {!targets && !busy && (
         <p className="muted">
           Цели КБЖУ не заданы. Заполните и сохраните{' '}
-          <a href="/profile">профиль</a> (пол, возраст, рост, вес) — тогда кнопка станет активной.
+          <Link to="/profile">профиль</Link> (пол, возраст, рост, вес) — тогда кнопка станет активной.
         </p>
       )}
       <p>
